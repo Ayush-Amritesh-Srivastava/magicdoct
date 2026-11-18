@@ -37,14 +37,15 @@ export default function PrivacyPage() {
           information.
         </Item>
 
-        <Item icon={<ShieldCheck className="size-4" />} title="A fixed 24-hour lifetime">
-          Every assessment has a fixed maximum lifetime of <strong className="text-foreground">24 hours from the moment it
-          is created</strong>. The deadline is set once and is <em>never</em> extended — continuing the chat, refreshing
-          the page, or signing back in does not reset it.
+        <Item icon={<ShieldCheck className="size-4" />} title="Retention window">
+          Every assessment has a fixed maximum lifetime. For an assessment tied to a booked visit the window is{' '}
+          <strong className="text-foreground">6 hours from the visit</strong>; for an unbooked assessment it is 24 hours
+          from the moment it is created. The deadline is set once and is <em>never</em> extended — continuing the chat,
+          refreshing the page, or signing back in does not reset it.
         </Item>
 
         <Item icon={<Lock className="size-4" />} title="Expired means inaccessible immediately">
-          As soon as the 24-hour deadline passes, the data becomes inaccessible — it does not wait for a cleanup job to
+          As soon as the retention deadline passes, the data becomes inaccessible — it does not wait for a cleanup job to
           run. The deadline is enforced by the database and the server, not by your device&apos;s clock.
         </Item>
 
@@ -72,9 +73,10 @@ export default function PrivacyPage() {
       <Alert variant="warning" className="mt-8">
         <AlertTitle>An honest limitation</AlertTitle>
         <AlertDescription>
-          MagicDoct removes its own application records and stored report files after 24 hours. It cannot guarantee
-          immediate or complete removal from third-party provider logs, infrastructure backups, or systems outside
-          MagicDoct&apos;s control — those have their own retention policies.
+          MagicDoct removes its own application records and stored report files after the retention window — for a
+          booked assessment, 6 hours after the visit. It cannot guarantee immediate or complete removal from third-party
+          provider logs, infrastructure backups, or systems outside MagicDoct&apos;s control — those have their own
+          retention policies.
         </AlertDescription>
       </Alert>
 

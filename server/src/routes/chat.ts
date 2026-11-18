@@ -16,6 +16,7 @@ import { screenForRedFlags, combineUrgency } from '../ai/safety.js'
 import { generateAndStoreReport } from '../services/reportGenerate.js'
 import { withTurnLock } from '../lib/turnLock.js'
 import * as db from '../db/conversations.js'
+import { INVITE_TOKEN_RE } from './appointments.js'
 
 export const chatRouter = Router()
 
@@ -67,6 +68,12 @@ const startConversationSchema = z
     forceNew: z.boolean().optional(),
     /** Gender of the device's speaking voice — stored like `language`. */
     voiceGender: voiceGenderSchema.optional(),
+    /**
+     * Invite token from the emailed link. When present the conversation is
+     * linked to that appointment, so its retention becomes visit + 6h
+     * instead of created + 24h (see migration 0006).
+     */
+    inviteToken: z.string().regex(INVITE_TOKEN_RE).optional(),
   })
   .default({})
 
@@ -364,7 +371,9 @@ chatRouter.post(
     try {
       const userId = req.user!.id
       const supabase = getSupabaseAdmin()
-      const { language, forceNew, voiceGender } = req.body as z.infer<typeof startConversationSchema>
+      const { language, forceNew, voiceGender, inviteToken } = req.body as z.infer<
+        typeof startConversationSchema
+      >
 
       // Explicit new assessment only after the user picked a language.
       if (forceNew) {
@@ -378,7 +387,14 @@ chatRouter.post(
           throw errors.dailyLimit()
         }
 
-        return res.json(await createWithOpening(supabase, userId, language, voiceGender))
+        // Invite link → link the conversation to its appointment so the DB
+        // sets the deadline to visit + 6h (migration 0006). A bad token must
+        // never block the assessment: we fall back to the standard window.
+        const appointmentId = inviteToken
+          ? await resolveAppointmentForInvite(supabase, inviteToken)
+          : null
+
+        return res.json(await createWithOpening(supabase, userId, language, voiceGender, appointmentId))
       }
 
       // Never auto-create. Resume an in-progress interview if there is one.
@@ -412,13 +428,51 @@ chatRouter.post(
   },
 )
 
+/**
+ * Map an invite token to its appointment id for retention linking.
+ * Returns null (never throws) when the token is unknown — the assessment
+ * itself must not fail because of a stale link.
+ *
+ * Deliberately NOT filtered by userId: the appointment belongs to the
+ * practice, while this conversation belongs to the patient. The 32-char
+ * random token is the capability that ties them together.
+ */
+async function resolveAppointmentForInvite(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  inviteToken: string,
+): Promise<string | null> {
+  try {
+    const { data, error } = await supabase
+      .from('appointments')
+      .select('id')
+      .eq('invite_token', inviteToken)
+      .maybeSingle()
+    if (error) {
+      logger.warn('invite_link_lookup_failed', { reason: error.message })
+      return null
+    }
+    return (data as { id: string } | null)?.id ?? null
+  } catch (e) {
+    logger.warn('invite_link_lookup_failed', {
+      reason: e instanceof Error ? e.message : 'unknown',
+    })
+    return null
+  }
+}
+
 async function createWithOpening(
   supabase: ReturnType<typeof getSupabaseAdmin>,
   userId: string,
   language: z.infer<typeof interviewLanguageSchema>,
   voiceGender: VoiceGender = 'male',
+  appointmentId: string | null = null,
 ) {
-  const conv = await db.createConversation(supabase, userId, initialAssessmentState(language, voiceGender))
+  const conv = await db.createConversation(
+    supabase,
+    userId,
+    initialAssessmentState(language, voiceGender),
+    appointmentId ?? undefined,
+  )
 
   await db.insertMessage(supabase, {
     conversationId: conv.id,

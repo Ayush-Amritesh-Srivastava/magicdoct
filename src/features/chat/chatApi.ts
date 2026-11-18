@@ -87,6 +87,13 @@ export async function startOrResumeConversation(input?: {
   language?: InterviewLanguage
   forceNew?: boolean
   /**
+   * Invite token from the emailed assessment link. When sent with
+   * `forceNew`, the server links the conversation to that appointment so
+   * its data is deleted 6 hours after the visit instead of 24h after
+   * creation.
+   */
+  inviteToken?: string
+  /**
    * Gender of this device's speaking voice (detected from installed TTS
    * voices). Persisted with the conversation so every reply — including the
    * opening greeting — matches the voice that reads it aloud.

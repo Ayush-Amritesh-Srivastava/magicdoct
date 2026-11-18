@@ -23,7 +23,7 @@ interface ApiErrorBody {
 }
 
 export interface ApiOptions {
-  method?: 'GET' | 'POST' | 'DELETE' | 'PATCH'
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
   body?: unknown
   token: string
   signal?: AbortSignal
@@ -38,7 +38,9 @@ export async function apiFetch<T>(path: string, options: ApiOptions): Promise<T>
       method,
       signal,
       headers: {
-        Authorization: `Bearer ${token}`,
+        // Public endpoints (invite preview) pass no token — don't send an
+        // empty Bearer header, some proxies reject it.
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,

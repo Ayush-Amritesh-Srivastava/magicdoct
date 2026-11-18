@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
   CheckCircle2,
@@ -20,6 +20,7 @@ import type { HealthReport } from '@/lib/database.types'
 import { formatDateTime, formatRemaining, isExpired } from '@/lib/expiry'
 import { getErrorMessage } from '@/lib/errors'
 import { routes } from '@/lib/routes'
+import { isPatientAssessment } from '@/lib/patientAssessment'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -42,6 +43,10 @@ const URGENCY: Record<HealthReport['safetyUrgency']['level'], { badge: string; l
 
 export default function ReportPage() {
   const { id: conversationId } = useParams<{ id: string }>()
+  const [searchParams] = useSearchParams()
+  // A patient (invite-started) report never offers a route into the
+  // organisation's dashboard — see lib/patientAssessment.ts.
+  const isPatient = isPatientAssessment(searchParams)
   const [loadState, setLoadState] = useState<LoadState>({ kind: 'loading' })
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState<string | null>(null)
@@ -122,14 +127,21 @@ export default function ReportPage() {
               <TimerReset className="size-5 text-warning" aria-hidden="true" /> This report is no longer available
             </CardTitle>
             <CardDescription>
-              After 24 hours the conversation, its messages, and any report are permanently deleted and become
-              inaccessible immediately. You can start a fresh assessment.
+              For an assessment tied to a booked visit, the conversation, its messages, and any report are
+              permanently deleted 6 hours after the visit. For an unbooked assessment, the window is 24 hours
+              from creation. You can start a fresh assessment.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Link to={routes.dashboard} className={buttonVariants()}>
-              <ArrowLeft className="size-4" aria-hidden="true" /> Back to dashboard
-            </Link>
+            {isPatient ? (
+              <Link to={routes.home} className={buttonVariants()}>
+                <ArrowLeft className="size-4" aria-hidden="true" /> Back to home
+              </Link>
+            ) : (
+              <Link to={routes.dashboard} className={buttonVariants()}>
+                <ArrowLeft className="size-4" aria-hidden="true" /> Back to dashboard
+              </Link>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -159,11 +171,28 @@ export default function ReportPage() {
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
+      {/* Patient confirmation — this is all the patient should see: their
+          assessment, submitted and linked back to their appointment. */}
+      {isPatient && (
+        <Alert variant="success" className="mb-6">
+          <CheckCircle2 className="size-5" aria-hidden="true" />
+          <div className="flex-1">
+            <AlertTitle>Assessment submitted successfully</AlertTitle>
+            <AlertDescription>
+              Your answers are complete and linked to your appointment — your clinic can now open the report from
+              the booking.
+            </AlertDescription>
+          </div>
+        </Alert>
+      )}
+
       {/* Header */}
       <div className="mb-6 flex flex-col gap-3">
-        <Link to={routes.dashboard} className={buttonVariants({ variant: 'ghost', size: 'sm' }) + ' self-start'}>
-          <ArrowLeft className="size-4" aria-hidden="true" /> Dashboard
-        </Link>
+        {!isPatient && (
+          <Link to={routes.dashboard} className={buttonVariants({ variant: 'ghost', size: 'sm' }) + ' self-start'}>
+            <ArrowLeft className="size-4" aria-hidden="true" /> Dashboard
+          </Link>
+        )}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight sm:text-3xl">
@@ -177,7 +206,10 @@ export default function ReportPage() {
           <Alert variant="warning">
             <TimerReset className="size-5" aria-hidden="true" />
             <div className="flex-1">
-              <AlertDescription>This report has expired and will be permanently deleted.</AlertDescription>
+              <AlertDescription>
+                This report has expired and will be permanently deleted — for a booked assessment that is 6
+                hours after the visit, for an unbooked one 24 hours from creation.
+              </AlertDescription>
             </div>
           </Alert>
         ) : (
@@ -321,12 +353,17 @@ export default function ReportPage() {
           <Button onClick={() => void onDownload()} loading={downloading} disabled={expired}>
             <Download className="size-4" aria-hidden="true" /> Download PDF
           </Button>
-          <Link to={routes.chatNew} className={buttonVariants({ variant: 'default' })}>
+          <Link
+            to={isPatient ? `${routes.chatNew}&as=patient` : routes.chatNew}
+            className={buttonVariants({ variant: 'default' })}
+          >
             Start new assessment
           </Link>
-          <Link to={routes.dashboard} className={buttonVariants({ variant: 'outline' })}>
-            Back to dashboard
-          </Link>
+          {!isPatient && (
+            <Link to={routes.dashboard} className={buttonVariants({ variant: 'outline' })}>
+              Back to dashboard
+            </Link>
+          )}
         </div>
       </div>
     </div>

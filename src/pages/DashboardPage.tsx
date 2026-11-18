@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, FileText, Hourglass, Plus, RefreshCw, TimerReset } from 'lucide-react'
+import { ArrowLeft, FileText, Hourglass, Lock, Plus, RefreshCw, TimerReset } from 'lucide-react'
 import { useAuth } from '@/features/auth/AuthProvider'
+import { usePractice } from '@/features/practice/PracticeProvider'
 import { fetchDashboardConversations, type DashboardConversation } from '@/features/conversations/conversationApi'
 import { formatDateTime, formatRemaining } from '@/lib/expiry'
 import { getErrorMessage } from '@/lib/errors'
@@ -14,9 +15,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 
 export default function DashboardPage() {
   const { user, configured } = useAuth()
+  const { practice, loading: practiceLoading } = usePractice()
   const [items, setItems] = useState<DashboardConversation[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+
+  // No practice account yet → the practice-scoped sections stay locked.
+  const needsSetup = !practiceLoading && !practice
 
   const load = useCallback(async () => {
     if (!user) return
@@ -49,9 +54,12 @@ export default function DashboardPage() {
             {user?.email ? `Signed in as ${user.email}` : 'Start or continue a health assessment.'}
           </p>
         </div>
-        <Link to={routes.chatNew} className={buttonVariants({ size: 'lg' })}>
-          <Plus className="size-4" aria-hidden="true" />
-          Start new assessment
+        <Link
+          to={needsSetup ? routes.setup : routes.chatNew}
+          className={buttonVariants({ size: 'lg' })}
+        >
+          {needsSetup ? <Lock className="size-4" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
+          {needsSetup ? 'Set up your practice' : 'Start new assessment'}
         </Link>
       </div>
 
@@ -65,14 +73,32 @@ export default function DashboardPage() {
         </Alert>
       )}
 
+      {/* Practice-account prompt: the sidebar locks New assessment + Appointments until this exists. */}
+      {needsSetup && (
+        <Alert variant="warning" className="mt-6">
+          <AlertTitle>Your practice account is not set up yet</AlertTitle>
+          <AlertDescription>
+            Add your practice name, doctor, and address once to unlock the rest of the sidebar. This is your
+            organisation&apos;s profile, not a health record.
+            <span className="mt-3 block">
+              <Link to={routes.setup} className={buttonVariants({ size: 'sm' })}>
+                <Lock className="size-4" aria-hidden="true" />
+                Set up your practice
+              </Link>
+            </span>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Retention notice */}
       <Card className="mt-6">
         <CardContent className="flex items-start gap-3 pt-6">
           <TimerReset className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
           <p className="text-sm text-muted-foreground">
-            Each assessment has a fixed <strong className="text-foreground">24-hour</strong> lifetime, counted from the
-            moment it is created. Continuing the chat does not extend it. After that, the conversation, its messages, and
-            any report are permanently deleted and become inaccessible immediately at the deadline.
+            Each assessment has a fixed lifetime, counted from the moment it is created. For a booked visit the
+            window is <strong className="text-foreground">6 hours</strong>; for an unbooked assessment it is 24 hours.
+            Continuing the chat does not extend it. After that, the conversation, its messages, and any report are
+            permanently deleted and become inaccessible immediately at the deadline.
           </p>
         </CardContent>
       </Card>

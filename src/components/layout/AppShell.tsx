@@ -1,106 +1,188 @@
 import { type ReactNode, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { LayoutDashboard, LogOut, Menu, Settings, ShieldCheck, TimerReset, X } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Lock, LogOut, Menu, TimerReset, X } from 'lucide-react'
 import { Logo } from '@/components/brand/Logo'
 import { buttonVariants } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/AuthProvider'
+import { usePractice } from '@/features/practice/PracticeProvider'
+import { appNav, isLocked, isNavActive, navTarget } from '@/components/layout/appNav'
 import { routes } from '@/lib/routes'
-
-const links = [
-  { label: 'Dashboard', to: routes.dashboard, icon: LayoutDashboard },
-  { label: 'Account settings', to: routes.settings, icon: Settings },
-  { label: 'Privacy & data', to: routes.privacy, icon: ShieldCheck },
-]
+import { isPatientAssessment } from '@/lib/patientAssessment'
+import { cn } from '@/lib/cn'
 
 /**
- * Authenticated application shell: top navigation with sign-out.
- * Rendered inside RequireAuth, so a session always exists here.
+ * Authenticated application shell: sidebar navigation with sign-out.
+ *
+ * Sections that need a practice (organisation) account show a lock and lead
+ * to the setup page until that account exists; once it does, the same links
+ * open the real section with no further ceremony.
+ *
+ * Rendered inside RequireAuth, so a session always exists here. The sidebar
+ * collapses to a top bar + drawer below `md`.
  */
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, signOut } = useAuth()
+  const { practice, loading: practiceLoading } = usePractice()
   const navigate = useNavigate()
+  const location = useLocation()
   const [open, setOpen] = useState(false)
+
+  const hasPractice = Boolean(practice)
+
+  // An assessment started from an emailed invite is the patient's visit: render
+  // it chrome-free — no app sidebar, top bar or footer — until it is done, so
+  // the patient only ever sees the assessment itself (see patientAssessment.ts).
+  const patientAssessment =
+    isPatientAssessment(new URLSearchParams(location.search)) &&
+    (location.pathname === '/chat' || /^\/report\//.test(location.pathname))
 
   async function onSignOut() {
     await signOut()
     navigate(routes.home, { replace: true })
   }
 
-  return (
-    <div className="flex min-h-screen flex-col bg-background">
-      <header className="sticky top-0 z-40 border-b border-border bg-card/85 backdrop-blur supports-[backdrop-filter]:bg-card/70">
-        <nav className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6" aria-label="Application">
-          <Link to={routes.dashboard} aria-label="MagicDoct dashboard">
-            <Logo />
-          </Link>
+  const navList = (onNavigate?: () => void) => (
+    <ul className="flex flex-col gap-1">
+      {appNav.map((item) => {
+        const locked = isLocked(item, hasPractice)
+        const active = isNavActive(item, location.pathname, hasPractice)
+        const Icon = item.icon
 
-          <div className="hidden items-center gap-1 md:flex">
-            {links.map((l) => (
-              <Link
-                key={l.to}
-                to={l.to}
-                className={buttonVariants({ variant: 'ghost', size: 'sm' })}
-              >
-                <l.icon className="size-4" aria-hidden="true" />
-                {l.label}
-              </Link>
-            ))}
-            <button type="button" onClick={onSignOut} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
-              <LogOut className="size-4" aria-hidden="true" />
-              Sign out
+        return (
+          <li key={item.label}>
+            <Link
+              to={navTarget(item, hasPractice)}
+              onClick={onNavigate}
+              aria-current={active ? 'page' : undefined}
+              aria-describedby={locked ? `${item.label}-lock-note` : undefined}
+              className={cn(
+                'flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                active
+                  ? 'bg-primary/10 text-primary'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                locked && 'opacity-80',
+              )}
+            >
+              <Icon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="flex-1 truncate">{item.label}</span>
+              {locked && (
+                <>
+                  <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span id={`${item.label}-lock-note`} className="sr-only">
+                    Locked until your practice account is created
+                  </span>
+                </>
+              )}
+            </Link>
+          </li>
+        )
+      })}
+    </ul>
+  )
+
+  const accountBlock = practiceLoading ? null : practice ? (
+    <div className="mb-3 rounded-md border border-border bg-background px-3 py-2">
+      <p className="truncate text-sm font-medium" title={practice.name}>
+        {practice.name}
+      </p>
+      <p className="truncate text-xs text-muted-foreground" title={practice.doctor_name}>
+        {practice.doctor_name}
+      </p>
+    </div>
+  ) : (
+    <Link
+      to={routes.setup}
+      onClick={() => setOpen(false)}
+      className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'mb-3 w-full justify-start')}
+    >
+      <Lock className="size-3.5" aria-hidden="true" />
+      Set up your practice
+    </Link>
+  )
+
+  return (
+    <div className="flex min-h-screen bg-background">
+      {/* ---------- Sidebar (desktop) ---------- */}
+      {!patientAssessment && (
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-border bg-card md:flex">
+        <div className="flex h-16 shrink-0 items-center border-b border-border px-4">
+          <Link to={routes.dashboard} aria-label="MagicDoct dashboard">
+            <Logo size="sm" />
+          </Link>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-3" aria-label="Application">
+          {navList()}
+        </nav>
+
+        <div className="shrink-0 border-t border-border p-3">
+          {accountBlock}
+          <button
+            type="button"
+            onClick={() => void onSignOut()}
+            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'w-full justify-start')}
+          >
+            <LogOut className="size-4" aria-hidden="true" />
+            Sign out
+          </button>
+        </div>
+      </aside>
+      )}
+
+      {/* ---------- Content column ---------- */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {!patientAssessment && (
+          <header className="sticky top-0 z-40 border-b border-border bg-card/85 backdrop-blur supports-[backdrop-filter]:bg-card/70 md:hidden">
+          <div className="flex h-16 items-center justify-between px-4">
+            <Link to={routes.dashboard} aria-label="MagicDoct dashboard">
+              <Logo size="sm" />
+            </Link>
+            <button
+              type="button"
+              className="inline-flex size-10 items-center justify-center rounded-md text-foreground hover:bg-muted"
+              aria-expanded={open}
+              aria-controls="app-mobile-nav"
+              aria-label={open ? 'Close menu' : 'Open menu'}
+              onClick={() => setOpen((v) => !v)}
+            >
+              {open ? <X className="size-5" /> : <Menu className="size-5" />}
             </button>
           </div>
 
-          <button
-            type="button"
-            className="inline-flex size-10 items-center justify-center rounded-md text-foreground hover:bg-muted md:hidden"
-            aria-expanded={open}
-            aria-controls="app-mobile-nav"
-            aria-label={open ? 'Close menu' : 'Open menu'}
-            onClick={() => setOpen((v) => !v)}
-          >
-            {open ? <X className="size-5" /> : <Menu className="size-5" />}
-          </button>
-        </nav>
-
-        {open && (
-          <div id="app-mobile-nav" className="border-t border-border bg-card px-4 pb-4 pt-2 md:hidden">
-            <div className="flex flex-col gap-1">
-              {links.map((l) => (
-                <Link
-                  key={l.to}
-                  to={l.to}
-                  onClick={() => setOpen(false)}
-                  className="flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+          {open && (
+            <div id="app-mobile-nav" className="border-t border-border bg-card px-4 pb-4 pt-2">
+              <nav aria-label="Application">{navList(() => setOpen(false))}</nav>
+              <div className="mt-3 border-t border-border pt-3">
+                {accountBlock}
+                <button
+                  type="button"
+                  onClick={() => void onSignOut()}
+                  className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'w-full justify-start')}
                 >
-                  <l.icon className="size-4" aria-hidden="true" />
-                  {l.label}
-                </Link>
-              ))}
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="mt-2 flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted"
-              >
-                <LogOut className="size-4" aria-hidden="true" />
-                Sign out
-              </button>
+                  <LogOut className="size-4" aria-hidden="true" />
+                  Sign out
+                </button>
+              </div>
             </div>
-          </div>
+          )}
+          </header>
         )}
-      </header>
 
-      <main className="flex-1">{children}</main>
+        <main className="flex-1">{children}</main>
 
-      <footer className="border-t border-border bg-card">
-        <div className="mx-auto flex max-w-5xl flex-col gap-2 px-4 py-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p className="flex items-center gap-1.5">
-            <TimerReset className="size-3.5 text-primary" aria-hidden="true" />
-            Assessment data is automatically removed 24 hours after creation.
-          </p>
-          {user && <p>Signed in as {user.email}</p>}
-        </div>
-      </footer>
+        {!patientAssessment && (
+        <footer className="border-t border-border bg-card">
+          <div className="flex flex-col gap-2 px-4 py-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <p className="flex items-center gap-1.5">
+              <TimerReset className="size-3.5 text-primary" aria-hidden="true" />
+              Assessment data is automatically removed 6 hours after a booked visit, or 24 hours after creation for unbooked assessments.
+            </p>
+            {user && <p>Signed in as {user.email}</p>}
+          </div>
+        </footer>
+        )}
+
+      </div>
     </div>
   )
 }

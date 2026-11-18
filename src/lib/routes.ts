@@ -16,6 +16,15 @@ export const routes = {
   report: (id: string) => `/report/${id}`,
   reportRaw: '/report/:id',
   settings: '/settings',
+  /** Practice/organisation account creation — unlocks the practice sections. */
+  setup: '/setup',
+  /** Book a visit, mint an invite code, and email the patient their link. */
+  appointments: '/appointments',
+  /** Snippets for connecting your own database to the appointment data. */
+  connect: '/connect',
+  /** Public landing page for the emailed link — no auth required to view. */
+  inviteRaw: '/invite/:token',
+  invite: (token: string) => `/invite/${token}`,
   privacy: '/privacy',
   notFound: '*',
 } as const

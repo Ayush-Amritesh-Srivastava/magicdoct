@@ -39,6 +39,24 @@ const envSchema = z.object({
   DAILY_LIMIT_UTC_OFFSET_MINUTES: z.coerce.number().int().min(-840).max(840).default(330),
   /** Raw upload cap (kept under Vercel's ~4.5 MB request-body limit; base64 adds ~37%). */
   MAX_ATTACHMENT_BYTES: z.coerce.number().int().positive().default(3 * 1024 * 1024),
+  /**
+   * Absolute origin of the frontend, used to build links that go out in
+   * emails (invite URLs). Server-configured rather than taken from the
+   * request so a client cannot point an emailed link at another host.
+   */
+  APP_BASE_URL: z.string().url().default('http://localhost:5173'),
+  /** Outbound SMTP relay for appointment invites. Unset → dev transport. */
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_SECURE: z.preprocess(
+    (raw) => (typeof raw === 'string' ? raw === 'true' || raw === '1' : raw),
+    z.boolean().default(false),
+  ),
+  SMTP_USER: z.string().min(1).optional(),
+  SMTP_PASS: z.string().min(1).optional(),
+  /** Envelope sender. Must be an address the relay is allowed to use. */
+  EMAIL_FROM: z.string().min(3).default('no-reply@magicdoct.app'),
+  EMAIL_FROM_NAME: z.string().min(1).default('MagicDoct'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -94,6 +112,22 @@ export const config = {
     maxMessages: env.RATE_LIMIT_MAX_MESSAGES,
   },
   cleanupSecret: env.CLEANUP_SECRET ?? '',
+  email: {
+    /** Frontend origin used to build emailed invite links. */
+    appBaseUrl: env.APP_BASE_URL.replace(/\/+$/, ''),
+    from: env.EMAIL_FROM,
+    fromName: env.EMAIL_FROM_NAME,
+    smtp: {
+      host: env.SMTP_HOST ?? '',
+      port: env.SMTP_PORT,
+      secure: env.SMTP_SECURE,
+      user: env.SMTP_USER ?? '',
+      pass: env.SMTP_PASS ?? '',
+      get configured(): boolean {
+        return Boolean(this.host && this.user && this.pass);
+      },
+    },
+  },
   /** Fixed retention window for all health data. */
   retentionHours: 24,
 } as const;

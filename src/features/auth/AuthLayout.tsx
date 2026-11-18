@@ -50,7 +50,8 @@ export function AuthLayout({
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
         <span>
           Informational guidance only — not a diagnosis. Please avoid sharing unnecessary personally identifying
-          information. Assessment data is removed after 24 hours.
+          information. Assessment data is removed 6 hours after a booked visit, or 24 hours after creation for unbooked
+          assessments.
         </span>
       </p>
     </div>

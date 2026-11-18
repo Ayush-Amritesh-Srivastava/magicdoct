@@ -81,7 +81,11 @@ export default function SignInPage() {
       footer={
         <>
           Don&apos;t have an account?{' '}
-          <Link className="font-medium text-primary underline-offset-4 hover:underline" to={routes.signUp}>
+          <Link
+            className="font-medium text-primary underline-offset-4 hover:underline"
+            to={routes.signUp}
+            state={{ from }}
+          >
             Sign up
           </Link>
         </>

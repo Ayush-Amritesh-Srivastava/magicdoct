@@ -35,6 +35,8 @@ export const errors = {
     ),
   validation: (detail?: string) =>
     new AppError(400, 'validation_error', detail ?? 'The request could not be validated.'),
+  conflict: (message = 'That action conflicts with the current state.') =>
+    new AppError(409, 'conflict', message),
   rateLimited: () =>
     new AppError(
       429,
@@ -65,6 +67,16 @@ export const errors = {
     ),
   internal: () =>
     new AppError(500, 'internal_error', 'Something went wrong on our side. Please try again.'),
+  /**
+   * A migration has not been applied to this deployment. Worth its own code:
+   * without it the feature just looks broken with a generic 500.
+   */
+  migrationPending: () =>
+    new AppError(
+      503,
+      'migration_pending',
+      'This feature is not available on this deployment yet — a database migration is missing. Apply the pending files in supabase/migrations/, then try again.',
+    ),
 };
 
 export interface ErrorBody {

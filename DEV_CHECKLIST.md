@@ -147,3 +147,27 @@ Status legend: ⬜ not started · 🟨 in progress · ✅ implemented & locally 
 - [x] Full README and test checklist maintained.
 - [x] Hosted-only components documented
 - [x] Known limitations documented
+
+## Phase 21 — Practice (organisation) accounts & sidebar
+- [x] ✅ `practices` migration (org name, doctor name, address, phone, timezone) — owner-only RLS; account metadata with **no** 24h expiry
+- [x] ✅ `Practice` type added to `src/lib/database.types.ts`, kept in sync with migration 0004
+- [x] ✅ Setup page `/setup` — zod-validated form, browser timezone pre-filled, creates the account and unlocks in place
+- [x] ✅ Sidebar app shell replaces the top nav (desktop sidebar + mobile drawer)
+- [x] ✅ Locked sections: **New assessment** and **Appointments** show a lock and lead to `/setup` until the account exists; Dashboard, Privacy & data and Account settings stay open
+- [x] ✅ Dashboard prompt (banner + CTA swap to "Set up your practice") while the account is missing
+- [x] ✅ `PracticeProvider` — one lookup shared by the whole app; `RequirePractice` route guard for practice-scoped pages
+- [x] ✅ Backend write `POST /api/account/practice` (requireAuth → zod `validateBody` → service-role insert; 409 on a second practice, user id taken from the JWT only)
+- [x] ✅ Tests: practice schema + row mapping (15), sidebar lock logic (7), practice API (6), AppShell locked/unlocked/loading (3)
+- [x] ✅ `npm test`, `npm run typecheck`, `npm run lint`, `npm run build` verified
+- [x] ✅ Migration 0004 applied to the live Supabase project (table + RLS + 4 policies + trigger verified: 13 columns)
+
+## Phase 22 — Appointments & assessment invites
+- [x] ✅ `appointments` migration (0005) — patient name/email, visit time, reason, invite token + status; owner-only RLS; account metadata with **no** 24h expiry (health data still lives in the 24h conversations)
+- [x] ✅ Sidebar section **Embed → Appointments**, still practice-scoped/locked until setup
+- [x] ✅ `/appointments` — book form (name, email, date/time, reason) → mints a 32-char invite code, lists bookings with status, copy-link and send buttons
+- [x] ✅ Backend `POST/GET /api/appointments`, `POST /api/appointments/:id/send-invite`, public `GET /api/invites/:token` (whitelisted fields only: patient first name, visit time, practice, doctor — never email/address/phone)
+- [x] ✅ Email transport `server/src/lib/email.ts` — SMTP via nodemailer when `SMTP_HOST/USER/PASS` are set, otherwise a dev transport that renders the exact message back to the UI; `From:` = configured no-reply, `Reply-To:` = the practice owner's own address
+- [x] ✅ Public `/invite/:token` landing page (no auth, no app shell) with sign-in/sign-up hand-off that returns to the invite
+- [ ] ⬜ Real SMTP credentials (`.env`) — until then email runs in preview mode
+- [ ] ⬜ Migration 0005 applied to the live Supabase project (dashboard SQL Editor — no CLI/token available)
+- [ ] ⬜ Assessment outcome linked back to the appointment (currently the invite starts a normal assessment)

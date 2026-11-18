@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { AuthLayout } from '@/features/auth/AuthLayout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -42,6 +42,9 @@ function mapSignUpError(message: string): string {
 
 export default function SignUpPage() {
   const navigate = useNavigate()
+  // Sent by an invite link so the assessment is not lost after sign-up.
+  const location = useLocation()
+  const from = (location.state as { from?: string } | null)?.from ?? routes.dashboard
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -81,7 +84,7 @@ export default function SignUpPage() {
       }
       // If email confirmation is enabled, there is no session yet.
       if (data.session) {
-        navigate(routes.dashboard, { replace: true })
+        navigate(from, { replace: true })
       } else {
         setNeedsConfirmation(true)
       }
@@ -99,7 +102,11 @@ export default function SignUpPage() {
         title="Check your email"
         description="We sent you a confirmation link. Click it to activate your account, then sign in."
         footer={
-          <Link className="font-medium text-primary underline-offset-4 hover:underline" to={routes.signIn}>
+          <Link
+            className="font-medium text-primary underline-offset-4 hover:underline"
+            to={routes.signIn}
+            state={{ from }}
+          >
             Go to sign in
           </Link>
         }
@@ -119,7 +126,11 @@ export default function SignUpPage() {
       footer={
         <>
           Already have an account?{' '}
-          <Link className="font-medium text-primary underline-offset-4 hover:underline" to={routes.signIn}>
+          <Link
+            className="font-medium text-primary underline-offset-4 hover:underline"
+            to={routes.signIn}
+            state={{ from }}
+          >
             Sign in
           </Link>
         </>

@@ -35,6 +35,7 @@ import type { Message } from '@/lib/database.types'
 import { formatRemaining, isExpired } from '@/lib/expiry'
 import { getErrorMessage, isNetworkError } from '@/lib/errors'
 import { routes } from '@/lib/routes'
+import { isPatientAssessment } from '@/lib/patientAssessment'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -101,6 +102,13 @@ export default function ChatPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedId = searchParams.get('c')
   const wantsNew = searchParams.get('new') === '1'
+  // Invite token from the emailed link (present only when the patient came
+  // from /invite/:token). Sent once at creation so the server can link the
+  // conversation to its appointment (retention: visit + 6h).
+  const inviteToken = searchParams.get('invite') ?? undefined
+  // A patient (invite-started) assessment never offers a route into the
+  // organisation's dashboard — the patient has no business there.
+  const isPatient = isPatientAssessment(searchParams)
 
   const [loadState, setLoadState] = useState<LoadState>({ kind: 'loading' })
   const [messages, setMessages] = useState<Message[]>([])
@@ -295,13 +303,19 @@ export default function ChatPage() {
         language: chosenLanguage,
         // The greeting and every reply must match the voice that reads them.
         voiceGender: deviceVoiceGender(chosenLanguage),
+        ...(inviteToken ? { inviteToken } : {}),
       })
       if (!meta.conversationId) throw new Error('Could not start the assessment.')
       setLanguage(chosenLanguage)
       storeLanguage(chosenLanguage)
       setMode(chatMode)
       storeMode(chatMode)
-      setSearchParams({ c: meta.conversationId, mode: chatMode }, { replace: true })
+      // Drop the invite token from the URL once it has been consumed, but keep
+      // the patient-assessment marker so the app renders chrome-free for it.
+      setSearchParams(
+        { c: meta.conversationId, mode: chatMode, ...(inviteToken ? { as: 'patient' } : {}) },
+        { replace: true },
+      )
     } catch (e) {
       setLoadState({ kind: 'error', message: getErrorMessage(e) })
     } finally {
@@ -309,11 +323,11 @@ export default function ChatPage() {
     }
   }
 
-  async function finalizeReport(id: string) {
+  async function finalizeReport(id: string, asPatient = false) {
     setPreparingReport(true)
     try {
       await generateReport(id)
-      navigate(routes.report(id))
+      navigate(asPatient ? `${routes.report(id)}?as=patient` : routes.report(id))
     } catch {
       setPreparingReport(false)
     }
@@ -476,10 +490,12 @@ export default function ChatPage() {
       setAwaitingReplyId(result.assistantMessage ? null : result.userMessage.id)
 
       if (result.stage === 'report_ready') {
+        const reportPath = routes.report(conversationId)
+        const asPatient = searchParams.get('as') === 'patient'
         if (result.reportReady) {
-          navigate(routes.report(conversationId))
+          navigate(asPatient ? `${reportPath}?as=patient` : reportPath)
         } else {
-          await finalizeReport(conversationId)
+          await finalizeReport(conversationId, asPatient)
         }
       }
     } catch (e) {
@@ -530,9 +546,11 @@ export default function ChatPage() {
       : ''
     return (
       <div className="mx-auto max-w-xl px-4 py-10 sm:px-6">
-        <Link to={routes.dashboard} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
-          <ArrowLeft className="size-4" aria-hidden="true" /> Dashboard
-        </Link>
+        {!isPatient && (
+          <Link to={routes.dashboard} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+            <ArrowLeft className="size-4" aria-hidden="true" /> Dashboard
+          </Link>
+        )}
         {!pendingLanguage ? (
           <Card className="mt-4 shadow-sm border-border">
             <CardHeader>
@@ -646,14 +664,21 @@ export default function ChatPage() {
               <TimerReset className="size-5 text-warning" aria-hidden="true" /> This assessment has ended
             </CardTitle>
             <CardDescription>
-              After 24 hours the conversation, its messages, and any report are permanently deleted and become
-              inaccessible immediately. You can start a fresh assessment.
+              For an assessment tied to a booked visit, the conversation, its messages, and any report are
+              permanently deleted 6 hours after the visit. For an unbooked assessment, the window is 24 hours
+              from creation. You can start a fresh assessment.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Link to={routes.dashboard} className={buttonVariants()}>
-              <ArrowLeft className="size-4" aria-hidden="true" /> Back to dashboard
-            </Link>
+            {isPatient ? (
+              <Link to={routes.home} className={buttonVariants()}>
+                <ArrowLeft className="size-4" aria-hidden="true" /> Back to home
+              </Link>
+            ) : (
+              <Link to={routes.dashboard} className={buttonVariants()}>
+                <ArrowLeft className="size-4" aria-hidden="true" /> Back to dashboard
+              </Link>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -693,9 +718,11 @@ export default function ChatPage() {
       {/* Header */}
       <div className="flex flex-col gap-2 border-b border-border pb-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Link to={routes.dashboard} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
-            <ArrowLeft className="size-4" aria-hidden="true" /> Dashboard
-          </Link>
+          {!isPatient && (
+            <Link to={routes.dashboard} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+              <ArrowLeft className="size-4" aria-hidden="true" /> Dashboard
+            </Link>
+          )}
           <div className="flex items-center gap-2">
             {/* Text ↔ voice switch — works on an existing conversation too. */}
             <div
@@ -733,7 +760,8 @@ export default function ChatPage() {
         </h1>
         <p className="text-sm text-muted-foreground">
           Informational guidance only — not a diagnosis. Please avoid sharing unnecessary personally identifying
-          information. Assessment data is removed after 24 hours.
+          information. Assessment data is removed 6 hours after the visit for booked assessments, or 24 hours after
+          creation for unbooked ones.
         </p>
       </div>
 
@@ -800,10 +828,20 @@ export default function ChatPage() {
                 : 'The assessment is complete. You can review the summary or start a new assessment.'}
             </p>
             <div className="flex flex-wrap justify-center gap-2">
-              <Link to={routes.report(conversationId ?? '')} className={buttonVariants()}>
+              <Link
+                to={
+                  isPatient
+                    ? `${routes.report(conversationId ?? '')}?as=patient`
+                    : routes.report(conversationId ?? '')
+                }
+                className={buttonVariants()}
+              >
                 View report
               </Link>
-              <Link to={routes.chatNew} className={buttonVariants({ variant: 'outline' })}>
+              <Link
+                to={isPatient ? `${routes.chatNew}&as=patient` : routes.chatNew}
+                className={buttonVariants({ variant: 'outline' })}
+              >
                 New assessment
               </Link>
             </div>

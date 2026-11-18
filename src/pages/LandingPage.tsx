@@ -216,7 +216,7 @@ function Features() {
     { icon: <FileText className="size-5" />, title: 'Structured report', body: 'Symptoms, timeline, possible explanations, missing information, and next steps — clearly separated.' },
     { icon: <Download className="size-5" />, title: 'PDF export', body: 'Download a clean, readable PDF of your report to share with a healthcare professional.' },
     { icon: <Mic className="size-5" />, title: 'Voice input', body: 'Prefer to talk? Use your browser’s speech input where supported. You review the text before it is sent.' },
-    { icon: <TimerReset className="size-5" />, title: '24-hour retention', body: 'Your assessment data and reports are automatically removed after 24 hours. The clock starts at creation and never resets.' },
+    { icon: <TimerReset className="size-5" />, title: 'Retention', body: 'Your assessment data and reports are automatically removed after a booked visit’s 6-hour window — or 24 hours after creation if unbooked. The deadline never resets.' },
   ]
   return (
     <Section id="features" title="Features" lead="Built to be genuinely useful, honest, and respectful of your data.">
@@ -305,9 +305,10 @@ function Privacy() {
             <div className="flex items-start gap-3">
               <Clock className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
               <p>
-                <strong className="text-foreground">Fixed 24-hour lifetime.</strong> Each assessment is automatically
-                removed 24 hours after it is created. The deadline starts when the conversation is created and is{' '}
-                <em>not</em> extended by continuing the chat, refreshing the page, or signing back in.
+                <strong className="text-foreground">Retention window.</strong> Each assessment has a fixed maximum
+                lifetime: <strong className="text-foreground">6 hours from the visit</strong> when tied to a booked
+                appointment, or 24 hours from creation when unbooked. The deadline starts when the conversation is created
+                and is <em>not</em> extended by continuing the chat, refreshing the page, or signing back in.
               </p>
             </div>
             <div className="flex items-start gap-3">
@@ -330,8 +331,9 @@ function Privacy() {
               <ShieldCheck className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
               <p>
                 <strong className="text-foreground">Honest about limits.</strong> MagicDoct removes its own records and
-                stored report files after 24 hours. It cannot guarantee immediate removal from third-party provider logs,
-                infrastructure backups, or systems outside its control.
+                stored report files after the retention window — for a booked assessment, 6 hours after the visit. It
+                cannot guarantee immediate removal from third-party provider logs, infrastructure backups, or systems
+                outside its control.
               </p>
             </div>
             <div className="flex items-start gap-3">
@@ -362,11 +364,11 @@ const faqs = [
   },
   {
     q: 'How long is my data kept?',
-    a: 'Each assessment has a fixed maximum lifetime of 24 hours from the moment it is created. After that it is automatically and permanently deleted — the deadline is never extended by activity.',
+    a: 'Each assessment has a fixed maximum lifetime: 6 hours from the visit when it is tied to a booked appointment, or 24 hours from creation when unbooked. After that it is automatically and permanently deleted — the deadline is never extended by activity.',
   },
   {
     q: 'Can I come back to an assessment later?',
-    a: 'Yes, as long as it is still within its 24-hour window. Sign in and use “Continue assessment” on your dashboard. Once the deadline passes, you can start a fresh one.',
+    a: 'Yes, as long as it is still within its retention window. Sign in and use “Continue assessment” on your dashboard. Once the deadline passes, you can start a fresh one.',
   },
   {
     q: 'What happens in an emergency?',
@@ -416,7 +418,8 @@ function FinalCta() {
             <div>
               <h2 className="text-2xl font-bold sm:text-3xl">Ready to organize your symptoms?</h2>
               <p className="mx-auto mt-2 max-w-xl text-primary-foreground/90">
-                Start a free assessment. It takes a few minutes, and your data is automatically removed after 24 hours.
+                Start a free assessment. It takes a few minutes, and your data is automatically removed after a booked
+                visit’s 6-hour window — or 24 hours after creation if unbooked.
               </p>
             </div>
             <Link to={routes.signUp} className={buttonVariants({ size: 'lg', variant: 'outline' })}>

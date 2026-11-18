@@ -17,11 +17,13 @@ export interface ConversationRow {
   id: string
   user_id: string
   created_at: string
+  /** Visit + 6h when `appointment_id` is set, otherwise created + 24h. */
   expires_at: string
   last_activity_at: string
   status: 'active' | 'completed'
   current_stage: 'interview' | 'report_ready'
   assessment_state: AssessmentState
+  appointment_id?: string | null
 }
 
 export interface MessageRow {
@@ -43,15 +45,21 @@ export function isExpired(expiresAt: string, now = new Date()): boolean {
   return new Date(expiresAt).getTime() <= now.getTime()
 }
 
-/** Create a conversation. expires_at is set by the DB trigger (fixed 24h). */
+/** Create a conversation. expires_at is set by the DB trigger (fixed 24h,
+ * or appointment + 6h when `appointmentId` is supplied). */
 export async function createConversation(
   supabase: SupabaseClient,
   userId: string,
   assessmentState = initialAssessmentState(),
+  appointmentId?: string,
 ): Promise<ConversationRow> {
   const { data, error } = await supabase
     .from('conversations')
-    .insert({ user_id: userId, assessment_state: assessmentState })
+    .insert({
+      user_id: userId,
+      assessment_state: assessmentState,
+      ...(appointmentId ? { appointment_id: appointmentId } : {}),
+    })
     .select()
     .single()
   if (error) {
