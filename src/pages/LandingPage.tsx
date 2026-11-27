@@ -11,19 +11,17 @@ import {
   MessageSquareText,
   Mic,
   ShieldCheck,
-  Sparkles,
   Stethoscope,
   TimerReset,
   TriangleAlert,
 } from 'lucide-react'
 import { Navbar } from '@/components/layout/Navbar'
 import { Footer } from '@/components/layout/Footer'
-import { Logo } from '@/components/brand/Logo'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { routes } from '@/lib/routes'
+import { cn } from '@/lib/cn'
 
 /* ------------------------------------------------------------------ */
 /* Shared bits                                                         */
@@ -61,14 +59,16 @@ function Section({
 
 function Hero() {
   return (
-    <section id="home" className="relative overflow-hidden scroll-mt-20">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_50%_at_50%_0%,oklch(0.95_0.03_192/0.7),transparent)]" aria-hidden="true" />
-      <div className="relative mx-auto grid max-w-6xl gap-10 px-4 py-16 sm:px-6 sm:py-24 lg:grid-cols-2 lg:items-center">
+    <section
+      id="home"
+      className="relative overflow-hidden scroll-mt-20 border-b border-border bg-gradient-to-b from-primary-light/70 via-background to-background"
+    >
+      <div className="relative mx-auto grid max-w-6xl gap-12 px-4 py-16 sm:px-6 sm:py-24 lg:grid-cols-2 lg:items-center">
         <div>
-          <Badge variant="default" className="mb-4">
-            <Sparkles className="mr-1 size-3" aria-hidden="true" /> AI-guided health assessment
-          </Badge>
-          <h1 className="text-4xl font-bold tracking-tight text-foreground sm:text-5xl">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+            Structured symptom assessment
+          </p>
+          <h1 className="mt-3 text-4xl font-bold tracking-tight text-foreground sm:text-5xl">
             Understand your symptoms, <span className="text-primary">one clear step at a time.</span>
           </h1>
           <p className="mt-5 max-w-xl text-lg text-muted-foreground">
@@ -86,14 +86,29 @@ function Hero() {
             </a>
           </div>
 
-          <p className="mt-6 text-sm text-muted-foreground">
+          <ul className="mt-7 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
+            <li className="flex items-center gap-2">
+              <Lock className="size-4 shrink-0 text-primary" aria-hidden="true" />
+              Private by design
+            </li>
+            <li className="flex items-center gap-2">
+              <TimerReset className="size-4 shrink-0 text-primary" aria-hidden="true" />
+              Data auto-expires
+            </li>
+            <li className="flex items-center gap-2">
+              <Download className="size-4 shrink-0 text-primary" aria-hidden="true" />
+              PDF report included
+            </li>
+          </ul>
+
+          <p className="mt-6 max-w-xl text-sm text-muted-foreground">
             Informational guidance only — not a diagnosis and not a substitute for professional medical advice.
           </p>
         </div>
 
         {/* Illustrative chat preview (static, clearly decorative) */}
         <div aria-hidden="true" className="hidden lg:block">
-          <Card className="mx-auto max-w-md shadow-lg">
+          <Card className="mx-auto max-w-md">
             <CardHeader className="pb-3">
               <div className="flex items-center gap-2">
                 <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
@@ -106,13 +121,13 @@ function Hero() {
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="max-w-[85%] rounded-2xl rounded-bl-sm bg-muted px-4 py-2 text-sm">
+              <div className="max-w-[85%] rounded-lg rounded-bl-sm bg-muted px-4 py-2 text-sm">
                 I&apos;ve had a dull headache since this morning.
               </div>
-              <div className="ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-primary px-4 py-2 text-sm text-primary-foreground">
+              <div className="ml-auto max-w-[85%] rounded-lg rounded-br-sm bg-primary px-4 py-2 text-sm text-primary-foreground">
                 Thank you. Is the headache on one side or both, and have you had any nausea or light sensitivity?
               </div>
-              <div className="max-w-[85%] rounded-2xl rounded-bl-sm bg-muted px-4 py-2 text-sm">
+              <div className="max-w-[85%] rounded-lg rounded-bl-sm bg-muted px-4 py-2 text-sm">
                 Mostly on the right side. A little sensitive to bright light.
               </div>
               <div className="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
@@ -387,7 +402,7 @@ const faqs = [
 function Faq() {
   return (
     <Section id="faq" title="Frequently asked questions" tone="muted">
-      <div className="mx-auto max-w-3xl divide-y divide-border rounded-xl border border-border bg-card">
+      <div className="mx-auto max-w-3xl divide-y divide-border rounded-lg border border-border bg-card">
         {faqs.map((f) => (
           <details key={f.q} className="group p-5">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-sm font-semibold text-foreground">
@@ -410,26 +425,25 @@ function Faq() {
 
 function FinalCta() {
   return (
-    <section className="py-16 sm:py-20">
-      <div className="mx-auto max-w-4xl px-4 sm:px-6">
-        <Card className="bg-primary text-primary-foreground">
-          <CardContent className="flex flex-col items-center gap-6 p-10 text-center">
-            <Logo size="lg" className="[&_span:first-child]:bg-primary-foreground/[0.15] [&_span:first-child]:text-primary-foreground [&_span:last-child]:text-primary-foreground" />
-            <div>
-              <h2 className="text-2xl font-bold sm:text-3xl">Ready to organize your symptoms?</h2>
-              <p className="mx-auto mt-2 max-w-xl text-primary-foreground/90">
-                Start a free assessment. It takes a few minutes, and your data is automatically removed after a booked
-                visit’s 6-hour window — or 24 hours after creation if unbooked.
-              </p>
-            </div>
-            <Link to={routes.signUp} className={buttonVariants({ size: 'lg', variant: 'outline' })}>
-              Start an assessment <ArrowRight className="ml-1 size-4" aria-hidden="true" />
-            </Link>
-            <p className="text-xs text-primary-foreground/80">
-              Informational guidance only — not a diagnosis or a substitute for professional medical advice.
-            </p>
-          </CardContent>
-        </Card>
+    <section className="border-t border-border bg-navy text-navy-foreground">
+      <div className="mx-auto flex max-w-3xl flex-col items-center gap-6 px-4 py-16 text-center sm:px-6 sm:py-20">
+        <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">Ready to organize your symptoms?</h2>
+        <p className="max-w-xl text-navy-foreground/80">
+          Start a free assessment. It takes a few minutes, and your data is automatically removed after a booked
+          visit’s 6-hour window — or 24 hours after creation if unbooked.
+        </p>
+        <Link
+          to={routes.signUp}
+          className={cn(
+            buttonVariants({ size: 'lg' }),
+            'bg-primary-foreground text-navy shadow-xs hover:bg-primary-foreground/90 active:bg-primary-foreground/85',
+          )}
+        >
+          Start an assessment <ArrowRight className="ml-1 size-4" aria-hidden="true" />
+        </Link>
+        <p className="text-xs text-navy-foreground/60">
+          Informational guidance only — not a diagnosis or a substitute for professional medical advice.
+        </p>
       </div>
     </section>
   )
