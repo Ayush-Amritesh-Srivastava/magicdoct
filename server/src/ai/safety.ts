@@ -3,7 +3,8 @@
  *
  * These are backend controls, not just UI text. Two layers:
  *   1. A deterministic keyword/pattern screen (RED_FLAGS) that can trigger
- *      urgent guidance even before the AI responds.
+ *      urgent guidance even before the AI responds — with a fuzzy fallback
+ *      that catches ASR near-miss spellings ("chest pane" → "chest pain").
  *   2. The AI is instructed to flag urgency; its `safety.urgent` is honored.
  *
  * This is NOT an exhaustive clinical protocol and cannot detect every
@@ -113,11 +114,27 @@ const RED_FLAGS: RedFlag[] = [
 
 /**
  * Screen raw user text for red flags.
+ *
+ * Runs the exact patterns first. Speech recognition often returns a word
+ * that is ONE or two edits away from the real term ("chest pane", "short of
+ * breadth", "my spech is slured"), which the exact patterns miss — so when
+ * nothing matches exactly, a fuzzy pass corrects near-miss keywords
+ * (whole-word, edit-distance ≤ 1-2, same first letter) and re-screens the
+ * corrected text. A false positive only ever urges timely care; a missed
+ * red flag does not.
  * Returns the highest-severity match found (emergency > prompt).
  */
 export function screenForRedFlags(userText: string): UrgencyAssessment {
   const text = userText.slice(0, 4000)
 
+  const exact = screenExact(text)
+  if (exact.urgent || exact.reason) return exact // exact wins, always
+
+  return screenExact(fuzzyCorrectTranscript(text))
+}
+
+/** The exact-pattern pass (no text munging) — the primary screen. */
+function screenExact(text: string): UrgencyAssessment {
   for (const flag of RED_FLAGS) {
     if (flag.patterns.some((p) => p.test(text))) {
       if (flag.level === 'emergency') {
@@ -134,6 +151,82 @@ export function screenForRedFlags(userText: string): UrgencyAssessment {
   }
 
   return { urgent: false, reason: null }
+}
+
+/* ---- Fuzzy transcript correction ---------------------------------------
+ * ASR mishears medical terms as near-miss spellings. This pass may only
+ * change a word INTO a red-flag keyword, and only when it is close enough
+ * (same first letter + small edit distance) that the change is nearly
+ * certainly right. It never invents keywords out of unrelated words:
+ * "painted" is NOT corrected to "fainted" (different first letter), and
+ * even a corrected word only counts inside a full red-flag phrase. */
+
+/** Keywords the fuzzy pass is allowed to correct words toward. */
+const CRITICAL_KEYWORDS: readonly string[] = [
+  // Breathing
+  'breathe', 'breathing', 'breath', 'breathless', 'breathlessness', 'gasping',
+  // Chest pain / heart attack
+  'chest', 'pain', 'pressure', 'tightness', 'crushing', 'heart', 'attack', 'radiating',
+  // Stroke signs
+  'stroke', 'slurred', 'speech', 'drooping', 'droop', 'weakness', 'numbness', 'sudden',
+  // Severe allergic reaction
+  'anaphylaxis', 'swelling', 'swollen', 'throat', 'tongue', 'lips', 'tightening',
+  // Bleeding
+  'bleeding', 'gushing',
+  // Loss of consciousness
+  'consciousness', 'fainted', 'fainting',
+  // Self-harm
+  'suicide', 'suicidal', 'myself', 'harm',
+]
+
+/** Bounded Levenshtein distance (returns `cap + 1` once it can't matter). */
+function editDistanceWithin(a: string, b: string, cap: number): number {
+  const prev = new Array<number>(b.length + 1)
+  const curr = new Array<number>(b.length + 1)
+  for (let j = 0; j <= b.length; j++) prev[j] = j
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i
+    let rowMin = curr[0]
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+      if (curr[j] < rowMin) rowMin = curr[j]
+    }
+    if (rowMin > cap) return cap + 1 // this row already exceeds the budget
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j]
+  }
+  return prev[b.length]
+}
+
+/**
+ * Correct near-miss spellings of red-flag keywords (word by word).
+ * Words of 4+ letters allow 2 edits — combined with the shared-first-letter
+ * rule this catches ASR phonetics ("pane" → "pain" is 2 substitutions) while
+ * leaving unrelated vocabulary alone; a corrected word still has to sit
+ * inside a full red-flag phrase to mean anything.
+ */
+function fuzzyCorrectTranscript(text: string): string {
+  return text.replace(/[\p{L}][\p{L}']*/gu, (word) => {
+    const w = word.toLowerCase()
+    if (w.length < 4) return word
+    const cap = 2
+    let best: string | null = null
+    let bestDist = cap + 1
+    for (const keyword of CRITICAL_KEYWORDS) {
+      if (Math.abs(keyword.length - w.length) > cap) continue
+      if (keyword[0] !== w[0]) continue
+      if (keyword === w) return word // already correct — never rewrite
+      const dist = editDistanceWithin(w, keyword, cap)
+      // Nearest keyword wins: "breadth" is 1 edit from "breath" but 2 from
+      // "breathe" — picking the first hit would miss the phrase entirely.
+      if (dist < bestDist) {
+        best = keyword
+        bestDist = dist
+        if (dist === 1) break // can't do better
+      }
+    }
+    return best ?? word
+  })
 }
 
 /** Merge deterministic screen result with the AI's own urgency flag. */

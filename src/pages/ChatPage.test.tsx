@@ -562,7 +562,8 @@ describe('ChatPage', () => {
       expect(FakeRecognition.latest!.lang).toBe('en-IN')
 
       act(() => FakeRecognition.latest!.emitResult('I have a fever'))
-      act(() => FakeRecognition.latest!.stop()) // silence or a second tap ends the utterance
+      // Push-to-talk: only an explicit Stop tap ends the capture.
+      await user.click(screen.getByRole('button', { name: /stop recording/i }))
 
       await waitFor(() =>
         expect(mockSendMessage).toHaveBeenCalledWith(
@@ -596,7 +597,7 @@ describe('ChatPage', () => {
 
       await user.click(screen.getByRole('button', { name: /speak your answer/i }))
       act(() => FakeRecognition.latest!.emitResult('mooja book har 2 din se'))
-      act(() => FakeRecognition.latest!.stop())
+      await user.click(screen.getByRole('button', { name: /stop recording/i }))
 
       // The message is flagged as speech so the server interprets it…
       await waitFor(() =>
@@ -627,7 +628,7 @@ describe('ChatPage', () => {
 
       await user.click(screen.getByRole('button', { name: /speak your answer/i }))
       act(() => FakeRecognition.latest!.emitResult('fever'))
-      act(() => FakeRecognition.latest!.stop())
+      await user.click(screen.getByRole('button', { name: /stop recording/i }))
 
       await waitFor(() => expect(screen.getByRole('button', { name: /retry reply/i })).toBeInTheDocument())
       await user.click(screen.getByRole('button', { name: /retry reply/i }))
@@ -648,9 +649,9 @@ describe('ChatPage', () => {
       await waitFor(() => expect(ttsSpeak).toHaveBeenCalledTimes(1))
 
       await user.click(screen.getByRole('button', { name: /speak your answer/i }))
-      // Only interim results — the recogniser ended before finalising.
+      // Only interim results — Stop still commits the text the user saw.
       act(() => FakeRecognition.latest!.emitResult('I have a fever', false))
-      act(() => FakeRecognition.latest!.stop())
+      await user.click(screen.getByRole('button', { name: /stop recording/i }))
 
       await waitFor(() =>
         expect(mockSendMessage).toHaveBeenCalledWith(
@@ -680,7 +681,7 @@ describe('ChatPage', () => {
       await waitFor(() => expect(ttsSpeak).toHaveBeenCalledTimes(1))
 
       await user.click(screen.getByRole('button', { name: /speak your answer/i }))
-      act(() => FakeRecognition.latest!.stop())
+      await user.click(screen.getByRole('button', { name: /stop recording/i }))
 
       await waitFor(() => expect(screen.getByText(/didn't catch any words/i)).toBeInTheDocument())
       expect(mockSendMessage).not.toHaveBeenCalled()

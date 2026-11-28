@@ -61,6 +61,34 @@ describe('red-flag screening (medical safety)', () => {
     const r = screenForRedFlags(long)
     expect(r.urgent).toBe(false)
   })
+
+  // Speech recognition routinely returns near-miss spellings; the fuzzy
+  // fallback must still catch the emergency behind them.
+  it('flags ASR near-miss spellings of red-flag terms as emergency', () => {
+    const cases: Array<[string, string]> = [
+      ['i have chest pane since morning', 'Chest pain or pressure'],
+      ['very short of breadth and dizzy', 'Severe trouble breathing'],
+      ['there is breathlessnes when I walk', 'Severe trouble breathing'],
+      ['my spech is slured since an hour', 'Possible stroke signs'],
+      ['i think it was an anaphlaxis reaction', 'Severe allergic reaction'],
+    ]
+    for (const [text, reason] of cases) {
+      const r = screenForRedFlags(text)
+      expect(r.urgent, `expected urgent for: ${text}`).toBe(true)
+      expect(r.reason, `wrong reason for: ${text}`).toBe(reason)
+    }
+  })
+
+  it('does NOT fuzz unrelated words into red-flag terms', () => {
+    for (const text of [
+      'i painted the bedroom yesterday',
+      'we had bread and butter for breakfast',
+      'I have a chest infection with cough', // "infection" ≠ red-flag keyword
+    ]) {
+      const r = screenForRedFlags(text)
+      expect(r.urgent, `false positive for: ${text}`).toBe(false)
+    }
+  })
 })
 
 describe('urgency combination', () => {

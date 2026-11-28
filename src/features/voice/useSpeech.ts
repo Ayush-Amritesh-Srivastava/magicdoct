@@ -4,28 +4,20 @@
  * useSpeechSynthesis — reads assistant messages aloud (voice mode). Chrome
  * silently stalls long utterances, so a light resume pulse keeps longer
  * answers flowing; the pulse is always cleared on end, cancel, and unmount.
- * An optional `onEnd` callback fires only for the utterance that is still
- * current (never for one that was cancelled or replaced), which is how the
- * mic reopens automatically once the reply has been read out.
  *
- * useSpeechRecognition — a listening LOOP rather than one utterance per tap:
+ * useSpeechRecognition — PUSH-TO-TALK capture (Google-backed browser STT):
  *
- *   mic on  → capture an answer → send it like a typed message →
- *   assistant reads the reply → mic reopens → next answer …
+ *   tap Speak → talk for as long as you like → tap Stop → the WHOLE
+ *   transcript is committed at once, exactly like a typed message.
  *
- * The loop stays engaged until the user taps the mic off (stop-and-send) or
- * a hard error occurs. Chrome also ends a run on its own after silence
- * (`no-speech`); instead of failing the user mid-answer, the round silently
- * restarts (up to 2 extra runs) and only then reports that nothing was
- * heard. Nothing is stored — only the final text reaches the chat API.
- *
- * Accuracy: runs are CONTINUOUS, so the session survives natural pauses
- * instead of being cut off mid-answer. Only FINALISED transcripts are sent —
- * provisional interim words (which keep changing while you speak and read
- * back as "wrong words") are held back until the transcript goes quiet for
- * QUIET_COMMIT_MS, giving the recogniser time to finalise across pauses.
- * Interim text is still displayed live and only reaches the send as a
- * last resort when Chrome ends a run without finalising anything.
+ * The capture NEVER ends on its own while words are coming in — Chrome's
+ * quiet auto-send and the hands-free reopen loop are gone by design. Two
+ * things can end a capture: an explicit Stop tap, or IDLE_TIMEOUT_MS (15s)
+ * of silence after the last heard word, which commits whatever was captured
+ * (or says so honestly when nothing was). If Chrome ends a session on its
+ * own mid-capture, the run restarts silently instead of cutting the user
+ * off. Nothing is stored — only the committed text reaches the chat API,
+ * after a light offline cleanup (fillers, known medical misspellings).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -33,6 +25,7 @@ import {
   hasDevanagari,
   isSttSupported,
   isTtsSupported,
+  normalizeTranscript,
   pickVoice,
   transliterateDevanagari,
   ttsLangsFor,
@@ -40,16 +33,19 @@ import {
   type RecognitionLike,
 } from './speech'
 
-/** Silent re-listens Chrome gets after a `no-speech` cut-off, per round. */
-const MAX_SILENT_RESTARTS = 2
 /** Chrome needs a beat before a fresh recognition start won't throw. */
 const RESTART_DELAY_MS = 350
 /**
- * Quiet spell after the last result before FINALISED words are committed and
- * sent. Holds the window open while answers keep streaming (any new result
- * resets it) and gives Chrome time to finalise each phrase after a pause.
+ * How long a capture stays open without hearing a single new word before it
+ * ends on its own: commits what was captured, or says nothing was heard.
  */
-const QUIET_COMMIT_MS = 2000
+const IDLE_TIMEOUT_MS = 15_000
+/**
+ * Spontaneous Chrome session ends tolerated while the user is still
+ * capturing (each run only ends early when results stop arriving, so this
+ * budget is reset by every word — it only bounds a broken recogniser).
+ */
+const MAX_SPONTANEOUS_RESTARTS = 6
 
 export function useSpeechSynthesis() {
   const tickRef = useRef<number | null>(null)
@@ -144,28 +140,19 @@ export function useSpeechSynthesis() {
 
 export interface SpeechRecognitionController {
   supported: boolean
-  /** True while a recognition run is actively capturing audio. */
+  /** True while a capture is open (between a Speak tap and Stop/timeout). */
   listening: boolean
-  /**
-   * True while the voice conversation LOOP is engaged: the mic reopens
-   * automatically after each reply, so the user can keep talking hands-free.
-   */
-  looping: boolean
   /** Live transcript (final so far + interim) shown while listening. */
   interim: string
   error: string | null
-  /** Tap on: engage the loop and start capturing. */
+  /** Tap "Speak": open a capture and start recognising. */
   start: () => void
-  /** Tap off: disengage the loop, flush and send whatever was captured. */
+  /** Tap "Stop": close the capture and commit the WHOLE transcript. */
   stop: () => void
   /** Tap on/off depending on current state. */
   toggle: () => void
-  /** Abort now, discard the transcript, KEEP the loop (reply is about to be read aloud). */
-  pause: () => void
-  /** Abort now, discard the transcript, disengage the loop (e.g. text mode). */
+  /** End the capture WITHOUT committing (e.g. switching to text mode). */
   cancel: () => void
-  /** Reopen the mic — no-op unless the loop is engaged and nothing is capturing. */
-  resume: () => void
   clearError: () => void
 }
 
@@ -175,26 +162,26 @@ export function useSpeechRecognition(options: {
 }): SpeechRecognitionController {
   const { lang } = options
   const [listening, setListening] = useState(false)
-  const [looping, setLooping] = useState(false)
   const [interim, setInterim] = useState('')
   const [error, setError] = useState<string | null>(null)
 
   const recRef = useRef<RecognitionLike | null>(null)
-  const loopRef = useRef(false)
+  /** User intent: a capture is open from Speak until Stop/timeout/cancel. */
+  const capturingRef = useRef(false)
   const finalRef = useRef('')
   /** Latest transcript exactly as the user SAW it (finals + interim). */
   const heardRef = useRef('')
-  /** Set once an error is surfaced, so onend can never overwrite it. */
+  /** Set once an error is surfaced, so a later flush can never overwrite it. */
   const erroredRef = useRef(false)
-  /** Set when the user tapped the mic off — onend flushes instead of restarting. */
+  /** Set by the Stop tap — onend flushes instead of restarting. */
   const stoppedByUserRef = useRef(false)
-  /** Set by a `no-speech` error that still has restarts left. */
-  const pendingRestartRef = useRef(false)
-  /** Silent restarts used in the current round. */
-  const restartsRef = useRef(0)
+  /** Set by the 15s idle timeout — same flush path as an explicit Stop. */
+  const timedOutRef = useRef(false)
   const restartTimerRef = useRef<number | null>(null)
-  /** Quiet-window timer that commits finalised words mid-run. */
-  const quietTimerRef = useRef<number | null>(null)
+  /** Quiet-window timer: 15s without a new word ends the capture. */
+  const idleTimerRef = useRef<number | null>(null)
+  /** Spontaneous Chrome session ends used since the last heard word. */
+  const restartsRef = useRef(0)
   const mountedRef = useRef(true)
   /** beginRun as a ref: the run's own onend schedules its restart. */
   const beginRunRef = useRef<(() => void) | null>(null)
@@ -211,10 +198,10 @@ export function useSpeechRecognition(options: {
     }
   }, [])
 
-  const clearQuietTimer = useCallback(() => {
-    if (quietTimerRef.current !== null) {
-      window.clearTimeout(quietTimerRef.current)
-      quietTimerRef.current = null
+  const clearIdleTimer = useCallback(() => {
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current)
+      idleTimerRef.current = null
     }
   }, [])
 
@@ -223,7 +210,7 @@ export function useSpeechRecognition(options: {
     const rec = recRef.current
     recRef.current = null
     clearRestartTimer()
-    clearQuietTimer()
+    clearIdleTimer()
     if (rec) {
       rec.onresult = null
       rec.onerror = null
@@ -234,14 +221,17 @@ export function useSpeechRecognition(options: {
         /* already stopped */
       }
     }
+    capturingRef.current = false
+    stoppedByUserRef.current = false
+    timedOutRef.current = false
+    restartsRef.current = 0
     finalRef.current = ''
     heardRef.current = ''
-    pendingRestartRef.current = false
     if (mountedRef.current) {
       setListening(false)
       setInterim('')
     }
-  }, [clearRestartTimer, clearQuietTimer])
+  }, [clearRestartTimer, clearIdleTimer])
 
   // Detach + abort on unmount.
   useEffect(() => {
@@ -252,13 +242,76 @@ export function useSpeechRecognition(options: {
     }
   }, [abortRun])
 
+  /**
+   * End the capture for good and hand the transcript over (or say honestly
+   * that nothing was heard). Safe to call from a Stop tap, the idle
+   * timeout, or a recogniser that refused to stop cleanly.
+   */
+  const flushCapture = useCallback(
+    (reason: 'stop' | 'timeout') => {
+      // What the user SAW (finals + interim) is what goes out; finalRef is
+      // only the fallback for a recogniser that updated one without the other.
+      const text = (heardRef.current || finalRef.current).trim()
+      capturingRef.current = false
+      stoppedByUserRef.current = false
+      timedOutRef.current = false
+      restartsRef.current = 0
+      finalRef.current = ''
+      heardRef.current = ''
+      clearRestartTimer()
+      clearIdleTimer()
+      if (!mountedRef.current) return
+      setListening(false)
+      setInterim('')
+      if (text) {
+        // A light, offline cleanup of systematic recognition noise; if it
+        // would erase everything, the text the user saw goes out unchanged.
+        onFinalRef.current(normalizeTranscript(text, lang) || text)
+      } else if (!erroredRef.current) {
+        setError(
+          reason === 'timeout'
+            ? "We didn't catch any words in 15 seconds of silence — tap Speak and try again, or type instead."
+            : "We didn't catch any words — tap the mic and speak again, or type instead.",
+        )
+      }
+    },
+    [lang, clearRestartTimer, clearIdleTimer],
+  )
+
+  /** 15s without a new word: commit, or report that nothing was heard. */
+  const handleIdle = useCallback(() => {
+    idleTimerRef.current = null
+    if (!mountedRef.current || !capturingRef.current) return
+    const rec = recRef.current
+    if (rec) {
+      // Let the recogniser finalise what it has; onend flushes (real Chrome
+      // fires onend after stop(), and the fake recogniser does too).
+      timedOutRef.current = true
+      try {
+        rec.stop()
+      } catch {
+        flushCapture('timeout')
+      }
+    } else {
+      flushCapture('timeout')
+    }
+  }, [flushCapture])
+
+  /** (Re)arm the 15s silence deadline — called on capture start and on
+   * every heard word, so the timer measures silence AFTER the last word. */
+  const resetIdleTimer = useCallback(() => {
+    clearIdleTimer()
+    if (!capturingRef.current || !mountedRef.current) return
+    idleTimerRef.current = window.setTimeout(handleIdle, IDLE_TIMEOUT_MS)
+  }, [clearIdleTimer, handleIdle])
+
   const beginRun = useCallback(() => {
     if (recRef.current || !mountedRef.current) return
     const Ctor = getRecognitionCtor()
     if (!Ctor) {
-      loopRef.current = false
+      capturingRef.current = false
+      clearIdleTimer()
       if (mountedRef.current) {
-        setLooping(false)
         setListening(false)
         setError('Voice input is unavailable in this browser — type your answer instead.')
       }
@@ -266,39 +319,16 @@ export function useSpeechRecognition(options: {
     }
     const rec = new Ctor()
     rec.lang = lang
-    // Continuous: the session survives natural pauses mid-answer instead of
-    // being cut off at the first silence (Chrome finalises phrase-by-phrase
-    // while you keep talking).
+    // Continuous: Chrome finalises phrase-by-phrase while the user keeps
+    // talking; an end-of-run is a housekeeping event, never a stop signal.
     rec.continuous = true
     rec.interimResults = true
 
-    /** Commit FINALISED words after a quiet spell and close the round. */
-    const commitFinals = () => {
-      const text = finalRef.current.trim()
-      if (!text) return // interim-only — keep listening for finalisation
-      // Detach the still-running session FIRST so its onend can't send twice.
-      recRef.current = null
-      rec.onresult = null
-      rec.onerror = null
-      rec.onend = null
-      try {
-        rec.stop()
-      } catch {
-        /* already ended */
-      }
-      finalRef.current = ''
-      heardRef.current = ''
-      pendingRestartRef.current = false
-      restartsRef.current = 0
-      if (!mountedRef.current) return
-      setListening(false)
-      setInterim('')
-      // Hand it over exactly like a typed message; the loop stays engaged,
-      // so the mic reopens once the reply has been read aloud.
-      onFinalRef.current(text)
-    }
-
     rec.onresult = (ev: RecognitionEventLike) => {
+      // Any heard word: push the silence deadline out and top the
+      // spontaneous-restart budget back up.
+      restartsRef.current = 0
+      resetIdleTimer()
       let final = finalRef.current
       let inter = ''
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -311,35 +341,25 @@ export function useSpeechRecognition(options: {
       heardRef.current = final ? `${final} ${inter}` : inter
       if (!mountedRef.current) return
       setInterim(final ? `${final} ${inter}` : inter)
-      // ANY new result means the user is (still) speaking — hold the commit
-      // window open. Only a QUIET spell commits, and only finalised words
-      // are ever sent (interim drafts keep changing while you talk, which is
-      // how recognitions used to go out as very different words).
-      clearQuietTimer()
-      quietTimerRef.current = window.setTimeout(() => {
-        quietTimerRef.current = null
-        if (mountedRef.current && recRef.current === rec) commitFinals()
-      }, QUIET_COMMIT_MS)
+      // NO auto-send: the transcript accumulates until Stop or the idle
+      // timeout. (The old quiet-commit cut answers off mid-sentence and
+      // sent them without the user asking.)
     }
     rec.onerror = (ev) => {
       if (!mountedRef.current) return
       const code = ev.error
-      if (code === 'aborted') return // intentional and silent (pause/cancel/stop)
+      if (code === 'aborted') return // intentional and silent (cancel/stop)
       if (code === 'no-speech') {
-        // Chrome gave up on silence mid-round. Retry silently while restarts
-        // remain — cutting users off for thinking is the #1 voice annoyance.
-        if (!stoppedByUserRef.current && restartsRef.current < MAX_SILENT_RESTARTS) {
-          pendingRestartRef.current = true
-          return
-        }
-        erroredRef.current = true // a specific message must never be replaced
-        setError("We didn't catch that — tap the mic and speak again, or type instead.")
+        // Chrome timed out on silence. The capture stays open: onend restarts
+        // the run silently, and the 15s idle deadline decides when the round
+        // actually ends. Never fail a user for pausing to think.
         return
       }
       erroredRef.current = true // a specific message must never be replaced
-      // Hard failures also disengage the loop so the mic can't reopen later.
-      loopRef.current = false
-      if (mountedRef.current) setLooping(false)
+      capturingRef.current = false
+      clearIdleTimer()
+      setListening(false)
+      setInterim('')
       if (code === 'not-allowed' || code === 'service-not-allowed') {
         setError('Microphone access is blocked — allow the microphone for this site, or type your answer instead.')
       } else if (code === 'audio-capture') {
@@ -355,42 +375,42 @@ export function useSpeechRecognition(options: {
     }
     rec.onend = () => {
       recRef.current = null
-      clearQuietTimer()
-      // Send what the user SAW: the final results when the recogniser
-      // produced them, otherwise the interim transcript — never drop it.
-      const text = (finalRef.current || heardRef.current).trim()
-      const pendingRestart = pendingRestartRef.current
-      finalRef.current = ''
-      heardRef.current = ''
-      pendingRestartRef.current = false
-      if (!mountedRef.current) return
-
-      if (text) {
-        // Round complete — hand it over exactly like a typed message. The
-        // loop stays engaged, so the mic reopens after the reply is spoken.
-        restartsRef.current = 0
-        setListening(false)
-        setInterim('')
-        onFinalRef.current(text)
+      clearRestartTimer()
+      if (erroredRef.current) {
+        // A hard error already explained itself — just settle the state.
+        capturingRef.current = false
+        clearIdleTimer()
+        if (mountedRef.current) {
+          setListening(false)
+          setInterim('')
+        }
         return
       }
-
-      if (pendingRestart && !stoppedByUserRef.current && !erroredRef.current) {
-        // Silence cut the run short — keep the mic "open" and try again.
+      if (stoppedByUserRef.current || timedOutRef.current) {
+        // Stop tap or idle timeout — hand the WHOLE transcript over.
+        flushCapture(timedOutRef.current ? 'timeout' : 'stop')
+        return
+      }
+      if (capturingRef.current && mountedRef.current) {
+        // Chrome ended the session on its own while the user is still
+        // recording. Keep the capture open (no auto-end) and start a fresh
+        // run — the idle deadline still bounds a recogniser that never
+        // produces anything.
+        if (restartsRef.current >= MAX_SPONTANEOUS_RESTARTS) {
+          flushCapture('timeout')
+          return
+        }
         restartsRef.current++
         restartTimerRef.current = window.setTimeout(() => {
           restartTimerRef.current = null
-          if (mountedRef.current && !recRef.current) beginRunRef.current?.()
+          if (mountedRef.current && capturingRef.current && !recRef.current) beginRunRef.current?.()
         }, RESTART_DELAY_MS)
         return // stay in the listening state while we wait
       }
-
-      // Nothing captured: close the round. An explicit tap-off is quiet (the
-      // user knows they didn't speak); a spontaneous end explains itself.
-      setListening(false)
-      setInterim('')
-      if (!erroredRef.current && !stoppedByUserRef.current) {
-        setError("We didn't catch any words — tap the mic and speak again, or type instead.")
+      // The capture was cancelled — settle quietly.
+      if (mountedRef.current) {
+        setListening(false)
+        setInterim('')
       }
     }
     recRef.current = rec
@@ -400,13 +420,15 @@ export function useSpeechRecognition(options: {
     } catch {
       // A stuck recogniser must not fail silently either.
       recRef.current = null
+      capturingRef.current = false
+      clearIdleTimer()
       setListening(false)
       erroredRef.current = true
-      loopRef.current = false
-      if (mountedRef.current) setLooping(false)
-      setError('Voice input could not start — type your answer instead.')
+      if (mountedRef.current) {
+        setError('Voice input could not start — type your answer instead.')
+      }
     }
-  }, [lang, clearQuietTimer])
+  }, [lang, clearIdleTimer, clearRestartTimer, flushCapture, resetIdleTimer])
 
   // Publish for the run's own restart scheduling (available right after render,
   // long before any recognition event can fire).
@@ -414,94 +436,65 @@ export function useSpeechRecognition(options: {
     beginRunRef.current = beginRun
   }, [beginRun])
 
-  /** Fresh round: clear per-round state, announce nothing, and start capturing. */
-  const beginRound = useCallback(() => {
-    if (recRef.current) return // already capturing — never wipe an open round
-    const Ctor = getRecognitionCtor()
-    if (!Ctor) {
-      setError('Voice input is unavailable in this browser — type your answer instead.')
-      return
-    }
-    stoppedByUserRef.current = false
-    erroredRef.current = false
-    pendingRestartRef.current = false
-    restartsRef.current = 0
-    finalRef.current = ''
-    heardRef.current = ''
-    clearQuietTimer()
-    if (mountedRef.current) {
-      setInterim('')
-      setError(null)
-    }
-    beginRun()
-  }, [beginRun, clearQuietTimer])
-
   const start = useCallback(() => {
     const Ctor = getRecognitionCtor()
     if (!Ctor) {
       setError('Voice input is unavailable in this browser — type your answer instead.')
       return
     }
-    loopRef.current = true
-    if (mountedRef.current) setLooping(true)
-    beginRound()
-  }, [beginRound])
+    if (recRef.current || capturingRef.current) return // already capturing
+    capturingRef.current = true
+    stoppedByUserRef.current = false
+    timedOutRef.current = false
+    erroredRef.current = false
+    restartsRef.current = 0
+    finalRef.current = ''
+    heardRef.current = ''
+    if (mountedRef.current) {
+      setInterim('')
+      setError(null)
+    }
+    resetIdleTimer()
+    beginRun()
+  }, [beginRun, resetIdleTimer])
 
   const stop = useCallback(() => {
-    // Tap off: end the loop. If a run is open, its onend still flushes the
-    // captured text to onFinal (stop-and-send), but never restarts.
-    loopRef.current = false
-    if (mountedRef.current) setLooping(false)
+    if (!capturingRef.current && !recRef.current) return // not capturing — no-op
+    capturingRef.current = false
+    stoppedByUserRef.current = true
+    clearIdleTimer()
     const rec = recRef.current
     if (rec) {
-      stoppedByUserRef.current = true
       try {
-        rec.stop() // final results flush through onend → onFinal
+        rec.stop() // final results flush through onend → flushCapture
       } catch {
-        abortRun()
+        flushCapture('stop')
       }
+    } else {
+      flushCapture('stop') // between restarts — commit what we have
     }
-  }, [abortRun])
+  }, [clearIdleTimer, flushCapture])
 
   const toggle = useCallback(() => {
-    if (recRef.current) stop()
+    if (capturingRef.current || recRef.current) stop()
     else start()
   }, [start, stop])
 
-  const pause = useCallback(() => {
-    // Used right before the reply is read aloud: kill the open mic so the TTS
-    // isn't captured as an "answer", but keep the loop so it reopens after.
-    erroredRef.current = false
-    abortRun()
-  }, [abortRun])
-
   const cancel = useCallback(() => {
-    loopRef.current = false
-    if (mountedRef.current) setLooping(false)
-    abortRun()
+    abortRun() // end the capture, discard the transcript, no commit
   }, [abortRun])
-
-  const resume = useCallback(() => {
-    // Called when the assistant finishes speaking. Never opens the mic on its
-    // own — only if the user has engaged the loop and nothing is running.
-    if (!loopRef.current || recRef.current || !mountedRef.current) return
-    beginRound()
-  }, [beginRound])
 
   const clearError = useCallback(() => setError(null), [])
 
   return {
     supported: isSttSupported(),
     listening,
-    looping,
     interim,
     error,
     start,
     stop,
     toggle,
-    pause,
     cancel,
-    resume,
     clearError,
   }
 }

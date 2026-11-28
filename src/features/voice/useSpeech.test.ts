@@ -58,123 +58,85 @@ afterEach(() => {
   removeOn(window, 'SpeechRecognition')
 })
 
-describe('useSpeechRecognition (hands-free listening loop)', () => {
-  it('start() engages the loop and begins capturing', () => {
-    const { hook } = setup()
-    act(() => hook.result.current.start())
-    expect(hook.result.current.listening).toBe(true)
-    expect(hook.result.current.looping).toBe(true)
-    expect(FakeRecognition.instances).toHaveLength(1)
-    expect(last().lang).toBe('en-IN')
-    // Continuous sessions survive natural pauses mid-answer instead of being
-    // cut off at the first silence.
-    expect(last().continuous).toBe(true)
-    hook.unmount()
-  })
-
-  it('sends finalised words on its own after a quiet pause — no stop needed', async () => {
+describe('useSpeechRecognition (push-to-talk capture)', () => {
+  it('start() opens a capture and never auto-sends', () => {
     const { onFinal, hook } = setup()
     act(() => hook.result.current.start())
-    act(() => last().emitResult('I have a fever'))
-    // Provisional text is held back until the transcript goes quiet…
+    expect(hook.result.current.listening).toBe(true)
+    expect(FakeRecognition.instances).toHaveLength(1)
+    expect(last().lang).toBe('en-IN')
+    // Continuous + interim so the WHOLE utterance accumulates on one run.
+    expect(last().continuous).toBe(true)
+    expect(last().interimResults).toBe(true)
     expect(onFinal).not.toHaveBeenCalled()
-
-    await waitFor(() => expect(onFinal).toHaveBeenCalledWith('I have a fever'), { timeout: 4000 })
-    expect(hook.result.current.listening).toBe(false)
-    expect(hook.result.current.looping).toBe(true)
-
-    // The round closed itself; the reply's TTS end is what reopens the mic.
-    act(() => hook.result.current.resume())
-    expect(FakeRecognition.instances).toHaveLength(2)
     hook.unmount()
   })
 
-  it('keeps the window open while the answer keeps coming, then sends only finalised words', async () => {
+  it('does NOT commit while the user keeps talking or pauses (no quiet auto-send)', async () => {
     const { onFinal, hook } = setup()
     act(() => hook.result.current.start())
     act(() => last().emitResult('I have had a fever'))
-    // A beat later the user is still talking — the new result holds the
-    // quiet window open instead of cutting the answer mid-sentence.
-    await new Promise((resolve) => setTimeout(resolve, 1400))
-    act(() => last().emitResult('since two days and chills at night', false)) // interim
-    await new Promise((resolve) => setTimeout(resolve, 1400)) // 2.8s since the final
+    // The old quiet-commit went out after ~2s of silence. Nothing may be
+    // sent on its own now, no matter how long the pause — only Stop or the
+    // 15s idle deadline ends a capture.
+    await new Promise((resolve) => setTimeout(resolve, 2600))
     expect(onFinal).not.toHaveBeenCalled()
     expect(hook.result.current.listening).toBe(true)
-
-    // Tap-off flushes the FINALISED words; the provisional tail stays
-    // display-only rather than going out as "wrong words".
-    act(() => last().stop())
-    expect(onFinal).toHaveBeenCalledWith('I have had a fever')
+    expect(FakeRecognition.instances).toHaveLength(1) // same open run
     hook.unmount()
   })
 
-  it('sends a finished utterance and keeps the loop engaged for the next one', async () => {
+  it('Stop commits the whole transcript — finals plus what the user saw', () => {
     const { onFinal, hook } = setup()
     act(() => hook.result.current.start())
-    act(() => last().emitResult('I have a fever'))
-    act(() => last().stop())
+    act(() => last().emitResult('I have had a fever'))
+    act(() => last().emitResult(' since two days', false)) // interim tail
+    act(() => hook.result.current.stop())
+
+    expect(onFinal).toHaveBeenCalledTimes(1)
+    expect(onFinal).toHaveBeenCalledWith('I have had a fever since two days')
+    expect(hook.result.current.listening).toBe(false)
+    expect(hook.result.current.interim).toBe('')
+    hook.unmount()
+  })
+
+  it('Stop flushes interim text when nothing was ever finalised', () => {
+    const { onFinal, hook } = setup()
+    act(() => hook.result.current.start())
+    act(() => last().emitResult('I have a fever', false))
+    act(() => hook.result.current.stop())
 
     expect(onFinal).toHaveBeenCalledWith('I have a fever')
-    expect(hook.result.current.listening).toBe(false)
-    expect(hook.result.current.looping).toBe(true)
-
-    // The reply was just spoken → the loop reopens the mic on its own.
-    act(() => hook.result.current.resume())
-    expect(FakeRecognition.instances).toHaveLength(2)
-    expect(hook.result.current.listening).toBe(true)
     hook.unmount()
   })
 
-  it('resume() is a no-op unless the loop is engaged (cancel turns it off)', () => {
-    const { hook } = setup()
-    act(() => hook.result.current.start())
-    act(() => hook.result.current.cancel())
-    expect(hook.result.current.looping).toBe(false)
-    expect(hook.result.current.listening).toBe(false)
-
-    act(() => hook.result.current.resume())
-    expect(FakeRecognition.instances).toHaveLength(1) // never reopened
-    hook.unmount()
-  })
-
-  it('pause() kills the open mic but keeps the loop, so resume reopens it', () => {
-    const { hook } = setup()
-    act(() => hook.result.current.start())
-    act(() => hook.result.current.pause())
-    expect(hook.result.current.listening).toBe(false)
-    expect(hook.result.current.looping).toBe(true)
-
-    act(() => hook.result.current.resume())
-    expect(FakeRecognition.instances).toHaveLength(2)
-    hook.unmount()
-  })
-
-  it('tap-off (stop) with captured words flushes them via onFinal and ends the loop', () => {
+  it('Stop with nothing said shows the honest empty-capture message', () => {
     const { onFinal, hook } = setup()
-    act(() => hook.result.current.start())
-    act(() => last().emitResult('done talking'))
-    act(() => hook.result.current.stop()) // tap off → rec.stop() → onend flushes
-
-    expect(onFinal).toHaveBeenCalledWith('done talking')
-    expect(hook.result.current.looping).toBe(false)
-
-    act(() => hook.result.current.resume())
-    expect(FakeRecognition.instances).toHaveLength(1) // loop is off now
-    hook.unmount()
-  })
-
-  it('tap-off with nothing said closes quietly — no error, loop off', () => {
-    const { hook } = setup()
     act(() => hook.result.current.start())
     act(() => hook.result.current.stop())
 
+    expect(onFinal).not.toHaveBeenCalled()
     expect(hook.result.current.listening).toBe(false)
-    expect(hook.result.current.looping).toBe(false)
-    expect(hook.result.current.error).toBeNull() // the user knows they said nothing
+    expect(hook.result.current.error).toMatch(/didn't catch any words/i)
     hook.unmount()
   })
 
-  it('reopens silently after a no-speech cut-off instead of failing the answer', async () => {
+  it('keeps capturing when Chrome ends a session on its own — never auto-ends', async () => {
+    const { onFinal, hook } = setup()
+    act(() => hook.result.current.start())
+    act(() => last().emitResult('I have a fever'))
+    // Chrome ends the run mid-capture (housekeeping, not a user stop).
+    act(() => last().onend?.())
+
+    // A fresh run appears after the short settle delay…
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(2), { timeout: 2000 })
+    // …the capture stays open and NOTHING was sent.
+    expect(hook.result.current.listening).toBe(true)
+    expect(onFinal).not.toHaveBeenCalled()
+    hook.unmount()
+  })
+
+  it('silently restarts after a no-speech cut-off instead of failing', async () => {
     const { hook } = setup()
     act(() => hook.result.current.start())
     act(() => last().emitError('no-speech'))
@@ -182,51 +144,25 @@ describe('useSpeechRecognition (hands-free listening loop)', () => {
 
     // A fresh run appears after the short Chrome settle delay…
     await waitFor(() => expect(FakeRecognition.instances).toHaveLength(2), { timeout: 2000 })
-    // …while the round is still "live" and NO error was surfaced.
+    // …while the capture is still live and NO error was surfaced.
     expect(hook.result.current.listening).toBe(true)
     expect(hook.result.current.error).toBeNull()
     hook.unmount()
   })
 
-  it('gives up with an honest message after the silent-restart budget runs out', async () => {
-    const { hook } = setup()
-    act(() => hook.result.current.start())
-
-    // Three consecutive no-speech cut-offs: 2 silent restarts, then the error.
-    act(() => last().emitError('no-speech'))
-    act(() => last().stop())
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(2), { timeout: 2000 })
-
-    act(() => last().emitError('no-speech'))
-    act(() => last().stop())
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(3), { timeout: 2000 })
-    expect(hook.result.current.error).toBeNull()
-
-    act(() => last().emitError('no-speech'))
-    act(() => last().stop())
-    await waitFor(() => expect(hook.result.current.error).toMatch(/didn't catch that/i), {
-      timeout: 2000,
-    })
-    expect(hook.result.current.listening).toBe(false)
-    // The loop survives (it reopens only when the NEXT reply is spoken, or on
-    // an explicit tap) — and the fresh round clears the surfaced error.
-    act(() => hook.result.current.resume())
-    expect(FakeRecognition.instances).toHaveLength(4)
-    expect(hook.result.current.error).toBeNull()
-    hook.unmount()
-  })
-
-  it('hard errors disengage the loop and keep their specific message', () => {
+  it('hard errors end the capture and keep their specific message', async () => {
     const { hook } = setup()
     act(() => hook.result.current.start())
     act(() => last().emitError('language-not-supported'))
     act(() => last().stop())
 
     expect(hook.result.current.error).toMatch(/doesn't support this language/i)
-    expect(hook.result.current.looping).toBe(false)
+    expect(hook.result.current.listening).toBe(false)
 
-    act(() => hook.result.current.resume())
-    expect(FakeRecognition.instances).toHaveLength(1)
+    // The next tap starts a fresh capture with the error cleared.
+    act(() => hook.result.current.toggle())
+    expect(FakeRecognition.instances).toHaveLength(2)
+    expect(hook.result.current.error).toBeNull()
     hook.unmount()
   })
 
@@ -234,9 +170,88 @@ describe('useSpeechRecognition (hands-free listening loop)', () => {
     const { hook } = setup()
     act(() => hook.result.current.start())
     act(() => last().emitError('aborted'))
-    // No error surfaced, no silent restart scheduled — aborts are ours.
+    // No error surfaced, no restart scheduled — aborts are ours.
     expect(hook.result.current.error).toBeNull()
     expect(FakeRecognition.instances).toHaveLength(1)
+    hook.unmount()
+  })
+
+  it('cancel() ends the capture without committing anything', () => {
+    const { onFinal, hook } = setup()
+    act(() => hook.result.current.start())
+    act(() => last().emitResult('secret words'))
+    act(() => hook.result.current.cancel())
+
+    expect(onFinal).not.toHaveBeenCalled()
+    expect(hook.result.current.listening).toBe(false)
+    expect(FakeRecognition.instances).toHaveLength(1) // never restarted
+    hook.unmount()
+  })
+
+  it('toggle() opens a capture, then closes it', () => {
+    const { hook } = setup()
+    act(() => hook.result.current.toggle())
+    expect(hook.result.current.listening).toBe(true)
+    act(() => hook.result.current.toggle())
+    expect(hook.result.current.listening).toBe(false)
+    hook.unmount()
+  })
+})
+
+describe('useSpeechRecognition (15s idle auto-stop)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('commits what was heard after 15 seconds without a new word', () => {
+    vi.useFakeTimers()
+    const { onFinal, hook } = setup()
+    act(() => hook.result.current.start())
+    act(() => last().emitResult('I have a fever'))
+    expect(onFinal).not.toHaveBeenCalled()
+
+    // Silence for the full idle window — the capture ends by itself…
+    act(() => {
+      vi.advanceTimersByTime(15_000)
+    })
+    // …committing everything the user had said (Chrome finalises on stop).
+    expect(onFinal).toHaveBeenCalledWith('I have a fever')
+    expect(hook.result.current.listening).toBe(false)
+    expect(hook.result.current.error).toBeNull()
+    hook.unmount()
+  })
+
+  it('says so honestly when nothing was heard in 15 seconds', () => {
+    vi.useFakeTimers()
+    const { onFinal, hook } = setup()
+    act(() => hook.result.current.start())
+
+    act(() => {
+      vi.advanceTimersByTime(15_000)
+    })
+    expect(onFinal).not.toHaveBeenCalled()
+    expect(hook.result.current.listening).toBe(false)
+    expect(hook.result.current.error).toMatch(/didn't catch any words/i)
+    hook.unmount()
+  })
+
+  it('every heard word pushes the deadline out (speech never cut off)', () => {
+    vi.useFakeTimers()
+    const { onFinal, hook } = setup()
+    act(() => hook.result.current.start())
+
+    act(() => {
+      vi.advanceTimersByTime(14_000)
+      last().emitResult('I have had a fever')
+      vi.advanceTimersByTime(14_000) // 14s of continued silence after it
+    })
+    expect(onFinal).not.toHaveBeenCalled() // deadline was reset by the word
+    expect(hook.result.current.listening).toBe(true)
+
+    act(() => {
+      vi.advanceTimersByTime(1_001) // now 15s since the last word
+    })
+    expect(onFinal).toHaveBeenCalledWith('I have had a fever')
     hook.unmount()
   })
 })

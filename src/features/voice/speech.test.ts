@@ -7,6 +7,7 @@ import {
   isTtsSupported,
   loadStoredLanguage,
   loadStoredMode,
+  normalizeTranscript,
   pickVoice,
   sttLangFor,
   storeLanguage,
@@ -174,6 +175,69 @@ describe('transliterateDevanagari (TTS fallback when no Hindi voice is installed
     expect(hasDevanagari('bukhaar')).toBe(false)
     expect(hasDevanagari('बुखार')).toBe(true)
     expect(hasDevanagari('Aapko 2 din')).toBe(false)
+  })
+})
+
+describe('normalizeTranscript (offline cleanup of committed speech)', () => {
+  it('strips filler words only at the edges', () => {
+    expect(normalizeTranscript('um, I have a fever', 'en-IN')).toBe('I have a fever')
+    // The trailing comma belongs to the filler's own token only — anything
+    // else the user said keeps its punctuation.
+    expect(normalizeTranscript('I have a fever, um', 'en-IN')).toBe('I have a fever,')
+    expect(normalizeTranscript('uh hmm I have had a fever for two days hmm', 'en-IN')).toBe(
+      'I have had a fever for two days',
+    )
+    // Mid-speech filler words are ordinary words — never touched.
+    expect(normalizeTranscript('I was like very tired', 'en-IN')).toBe('I was like very tired')
+  })
+
+  it('strips Devanagari fillers for Hindi transcripts', () => {
+    expect(normalizeTranscript('अरे, मुझे बुखार है', 'hi-IN')).toBe('मुझे बुखार है')
+    expect(normalizeTranscript('मतलब मुझे बुखार है मतलब', 'hi-IN')).toBe('मुझे बुखार है')
+  })
+
+  it('fixes systematic medical misspellings and homophones, whole words only', () => {
+    expect(normalizeTranscript('I have had a headake for two days', 'en-IN')).toBe(
+      'I have had a headache for two days',
+    )
+    expect(normalizeTranscript('my speech is slured', 'en-IN')).toBe('my speech is slurred')
+    expect(normalizeTranscript('there is breathlessnes when I walk', 'en-IN')).toBe(
+      'there is breathlessness when I walk',
+    )
+    // Case-insensitive, but only exact dictionary words (no prefix guessing).
+    expect(normalizeTranscript('Headache since morning', 'en-IN')).toBe('Headache since morning')
+    expect(normalizeTranscript('I have a headache pill', 'en-IN')).toBe('I have a headache pill')
+    expect(normalizeTranscript('we heard the headlines', 'en-IN')).toBe('we heard the headlines')
+  })
+
+  it('fixes phrase-level recognition errors', () => {
+    expect(normalizeTranscript('i have chest pane since morning', 'en-IN')).toBe(
+      'i have chest pain since morning',
+    )
+    expect(normalizeTranscript('very short of breadth and dizzy', 'en-IN')).toBe(
+      'very short of breath and dizzy',
+    )
+    expect(normalizeTranscript('chest preassure feels high', 'en-IN')).toBe(
+      'chest pressure feels high',
+    )
+  })
+
+  it('leaves ambiguous wording alone — the server AI reads the transcript', () => {
+    // Synonyms/rewordings are NOT guessed at locally.
+    expect(normalizeTranscript('mujhe bukhaar hai', 'en-IN')).toBe('mujhe bukhaar hai')
+    expect(normalizeTranscript('my heart is racing', 'en-IN')).toBe('my heart is racing')
+    // Number words stay as spoken (a wrong local conversion is worse).
+    expect(normalizeTranscript('I have had a fever for two days', 'en-IN')).toBe(
+      'I have had a fever for two days',
+    )
+  })
+
+  it('never returns an empty string and is idempotent', () => {
+    expect(normalizeTranscript('um', 'en-IN')).toBe('um')
+    expect(normalizeTranscript('   ', 'en-IN')).toBe('')
+    const once = normalizeTranscript('um, i have chest pane, uh', 'en-IN')
+    expect(once).toBe('i have chest pain,')
+    expect(normalizeTranscript(once, 'en-IN')).toBe(once)
   })
 })
 

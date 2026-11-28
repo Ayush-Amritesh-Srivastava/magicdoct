@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Bot, FileText, ImagePlus, MessageSquare, Mic, RefreshCw, SendHorizonal, ShieldAlert, TimerReset, TriangleAlert, User, Volume2, X } from 'lucide-react'
+import { ArrowLeft, Bot, FileText, ImagePlus, MessageSquare, Mic, RefreshCw, SendHorizonal, ShieldAlert, Square, TimerReset, TriangleAlert, User, Volume2, X } from 'lucide-react'
 import { useAuth } from '@/features/auth/AuthProvider'
 import {
   fetchTranscript,
@@ -254,7 +254,18 @@ export default function ChatPage() {
 
   const stt = useSpeechRecognition({ lang: sttLangFor(language), onFinal: onFinalTranscript })
   // Stable-named pieces for the speak effect's dependency list.
-  const { listening: sttListening, pause: pauseListening, resume: resumeListening } = stt
+  const { listening: sttListening, cancel: cancelListening } = stt
+  // Seconds shown on the listening indicator while a capture is open.
+  const [listenSeconds, setListenSeconds] = useState(0)
+  useEffect(() => {
+    if (!sttListening) return
+    const startedAt = Date.now()
+    const id = window.setInterval(() => setListenSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000)
+    return () => {
+      window.clearInterval(id)
+      setListenSeconds(0)
+    }
+  }, [sttListening])
 
   // Read each new assistant reply aloud — and the latest one when entering
   // voice mode — so a redirected/resumed voice session starts by speaking.
@@ -267,18 +278,20 @@ export default function ChatPage() {
     const last = [...messages].reverse().find((m) => m.role === 'assistant')
     if (!last || last.id === lastSpokenIdRef.current) return
     lastSpokenIdRef.current = last.id
-    // Never read aloud into an open mic: pause capturing first (the loop
-    // reopens the mic once the reply has finished speaking).
-    if (sttListening) pauseListening()
-    speak(last.content, ttsLangsFor(language), resumeListening)
-  }, [mode, messages, language, speak, sttListening, pauseListening, resumeListening])
+    // Never read aloud into an open mic. Push-to-talk means the mic only
+    // opens on an explicit Speak tap (which cancels speech first), so this
+    // only covers a reply landing mid-capture — discarding it beats
+    // recording the assistant's own voice as an "answer".
+    if (sttListening) cancelListening()
+    speak(last.content, ttsLangsFor(language))
+  }, [mode, messages, language, speak, sttListening, cancelListening])
 
   function switchMode(next: ChatMode) {
     if (next === mode) return
     setMode(next)
     storeMode(next)
     if (next === 'text') {
-      stt.cancel() // stop capturing AND disengage the hands-free loop
+      stt.cancel() // end any open capture (and never commit it mid-switch)
       cancelSpeech()
     }
     const params = new URLSearchParams(searchParams)
@@ -925,7 +938,7 @@ export default function ChatPage() {
                   expired
                     ? 'This assessment has expired.'
                     : mode === 'voice'
-                      ? 'Tap the mic and speak — or type here…'
+                      ? 'Tap Speak, say your answer, then tap Stop — or type here…'
                       : 'Describe how you feel…'
                 }
                 disabled={sending || expired}
@@ -940,21 +953,21 @@ export default function ChatPage() {
                   size="icon"
                   onClick={onMicToggle}
                   disabled={sending || expired || !stt.supported}
-                  aria-label={stt.listening ? 'Stop listening' : 'Speak your answer'}
+                  aria-label={stt.listening ? 'Stop recording' : 'Speak your answer'}
                   title={
                     !stt.supported
                       ? 'Voice input needs Chrome or Edge'
                       : stt.listening
-                        ? 'Stop and send'
-                        : stt.looping
-                          ? 'Voice conversation on — tap to speak now'
-                          : 'Speak your answer'
+                        ? 'Tap to stop and send'
+                        : 'Speak your answer'
                   }
-                  className={
-                    stt.listening ? 'animate-pulse' : stt.looping ? 'border-primary/50 text-primary' : ''
-                  }
+                  className={stt.listening ? 'animate-pulse' : ''}
                 >
-                  <Mic aria-hidden="true" />
+                  {stt.listening ? (
+                    <Square className="size-4 fill-current" aria-hidden="true" />
+                  ) : (
+                    <Mic aria-hidden="true" />
+                  )}
                 </Button>
               )}
               <Button
@@ -971,13 +984,13 @@ export default function ChatPage() {
               </Button>
             </div>
             {stt.listening && (
-              <p className="text-xs text-primary" role="status">
-                Listening… speak your answer — it sends on its own when you pause. Tap the mic to stop.
-              </p>
-            )}
-            {!stt.listening && stt.looping && !stt.error && (
-              <p className="text-xs text-muted-foreground" role="status">
-                Voice conversation on — the mic reopens as soon as the reply finishes.
+              <p className="flex items-center gap-2 text-xs text-primary" role="status">
+                <span
+                  className="inline-block size-2 shrink-0 animate-pulse rounded-full bg-destructive"
+                  aria-hidden="true"
+                />
+                Listening ({listenSeconds}s) — speak freely, then tap Stop to send. Auto-stops after
+                15 seconds of silence.
               </p>
             )}
             {mode === 'voice' && stt.error && (

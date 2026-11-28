@@ -86,6 +86,112 @@ export function isSttSupported(): boolean {
   return getRecognitionCtor() !== null
 }
 
+/* ---- Transcript cleanup -------------------------------------------------
+ * Applied the moment a capture is committed, before the text reaches the
+ * composer or the chat API. Fixes SYSTEMATIC recognition noise offline:
+ * edge fillers ("um", "अरे") and well-known medical misspellings/homophones
+ * ("chest pane" → "chest pain"). Anything ambiguous — synonyms, rewordings,
+ * numbers — is deliberately left alone: the server's AI reading of the
+ * transcript (speechInput) handles those, and a wrong local fix is worse
+ * than noise. Only whole-word, high-confidence fixes are applied. */
+
+/** Filler words stripped from the START/END of a transcript (Latin script). */
+const LATIN_FILLERS = new Set([
+  'um', 'umm', 'ummm', 'uh', 'uhh', 'er', 'erm', 'ah', 'aha', 'hmm', 'hm', 'mmm', 'mm',
+])
+
+/** The same for Hindi transcripts (Devanagari script). */
+const DEVANAGARI_FILLERS = new Set(['अरे', 'आह', 'हम्म', 'हूँ', 'यानी', 'मतलब'])
+
+/** High-confidence whole-word fixes for common speech-recognition errors. */
+const MEDICAL_WORD_FIXES: Record<string, string> = {
+  // Symptoms
+  headake: 'headache', headakes: 'headache', headach: 'headache',
+  nasea: 'nausea', nausia: 'nausea',
+  vomitting: 'vomiting', vommiting: 'vomiting', vometing: 'vomiting',
+  diahrea: 'diarrhea', diarea: 'diarrhea',
+  swolen: 'swollen',
+  breathlessnes: 'breathlessness', breathlesness: 'breathlessness',
+  breadth: 'breath', // "shortness of breadth"
+  brething: 'breathing', breahing: 'breathing',
+  cought: 'cough',
+  feavor: 'fever',
+  migrain: 'migraine',
+  diabetis: 'diabetes', diabeties: 'diabetes',
+  consipation: 'constipation',
+  blured: 'blurred',
+  dizzyness: 'dizziness',
+  slured: 'slurred',
+  spech: 'speech',
+  rednes: 'redness',
+  crampes: 'cramps',
+  rashs: 'rashes',
+  weaknes: 'weakness',
+  numbnes: 'numbness',
+  // Allergy / emergency terms
+  alergic: 'allergic', alergy: 'allergy',
+  anaphlaxis: 'anaphylaxis', anaphalaxis: 'anaphylaxis',
+  unconsious: 'unconscious', unconcious: 'unconscious',
+  swalloing: 'swallowing',
+  antibiotcs: 'antibiotics',
+  stomache: 'stomach', stomake: 'stomach',
+  palpitatons: 'palpitations',
+}
+
+/** Phrase-level fixes applied before the word-level pass. */
+const MEDICAL_PHRASE_FIXES: Array<[RegExp, string]> = [
+  [/chest panes/gi, 'chest pains'],
+  [/chest pane/gi, 'chest pain'],
+  [/chest preassure|chest preasure/gi, 'chest pressure'],
+  [/shortness of breadth/gi, 'shortness of breath'],
+  [/short of breadth/gi, 'short of breath'],
+]
+
+const WORD_FIX_RE = new RegExp(
+  `\\b(${Object.keys(MEDICAL_WORD_FIXES).sort((a, b) => b.length - a.length).join('|')})\\b`,
+  'gi',
+)
+
+/** Remove filler words only at the edges (mid-speech "like" etc. stays). */
+function stripEdgeFillers(text: string, fillers: ReadonlySet<string>): string {
+  // Trim edge punctuation/symbols only — combining marks (Devanagari matras
+  // like े) are part of the word, not punctuation.
+  const isFiller = (word: string) =>
+    fillers.has(word.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '').toLowerCase())
+  const words = text.split(/\s+/)
+  while (words.length > 0 && isFiller(words[0])) words.shift()
+  while (words.length > 0 && isFiller(words[words.length - 1])) words.pop()
+  return words.join(' ')
+}
+
+/**
+ * Clean a committed speech transcript for `lang` (BCP-47, as passed to the
+ * recogniser). Idempotent, and never returns an empty string — if cleanup
+ * would erase everything, the original text is kept.
+ */
+export function normalizeTranscript(text: string, lang: string): string {
+  let out = text.replace(/\s+/g, ' ').trim()
+  if (!out) return out
+
+  out = stripEdgeFillers(out, LATIN_FILLERS)
+  if (lang.startsWith('hi') || DEVANAGARI_RANGE.test(out)) {
+    out = stripEdgeFillers(out, DEVANAGARI_FILLERS)
+  }
+
+  for (const [pattern, replacement] of MEDICAL_PHRASE_FIXES) out = out.replace(pattern, replacement)
+  out = out.replace(WORD_FIX_RE, (matched) => {
+    const fixed = MEDICAL_WORD_FIXES[matched.toLowerCase()]
+    if (!fixed) return matched
+    // Preserve the original capitalisation ("Headache" → "Headache").
+    return matched[0] === matched[0].toUpperCase()
+      ? fixed[0].toUpperCase() + fixed.slice(1)
+      : fixed
+  })
+
+  out = out.replace(/\s+/g, ' ').trim()
+  return out || text
+}
+
 /** Lower rank = more likely male. Unmarked voices sit in the middle. */
 function voiceRank(voice: SpeechSynthesisVoice): number {
   const name = voice.name
