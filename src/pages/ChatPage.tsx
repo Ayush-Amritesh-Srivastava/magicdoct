@@ -347,9 +347,12 @@ export default function ChatPage() {
   }
 
   // ---- Attachment upload --------------------------------------------------
-  async function onPickFiles(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? [])
-    e.target.value = '' // allow re-picking the same file
+  /**
+   * Shared entry point for files from EITHER source: the paperclip picker
+   * and a direct clipboard paste (Ctrl/Cmd+V of a screenshot or copied
+   * image). Both upload eagerly so the chip can show Ready before send.
+   */
+  async function addFiles(files: File[]) {
     if (!files.length || !conversationId) return
 
     for (const file of files) {
@@ -393,6 +396,29 @@ export default function ChatPage() {
         )
       }
     }
+  }
+
+  function onPickFiles(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? [])
+    e.target.value = '' // allow re-picking the same file
+    void addFiles(files)
+  }
+
+  /**
+   * Paste an image straight from the clipboard (screenshots, copied files):
+   * every image/* item on the clipboard becomes a pending attachment, so the
+   * composer works with no file dialog at all. Non-image pastes (normal
+   * text) are left to the browser's default text handling.
+   */
+  function onPaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(e.clipboardData?.items ?? [])
+    const images = items
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null)
+    if (!images.length) return
+    e.preventDefault()
+    void addFiles(images)
   }
 
   function removePending(key: string) {
@@ -483,6 +509,14 @@ export default function ChatPage() {
       if (!result) throw lastTransient // retries exhausted — explain honestly
       inFlightIdRef.current = null
       speechIdsRef.current.delete(clientId)
+      // The server linked these attachments to THIS message — stamp the id
+      // locally so its thumbnail appears right away (the join below only
+      // matches attachments whose clientMessageId is set and equal).
+      setAttachments((prev) =>
+        prev.map((a) =>
+          a.clientMessageId === null && attachedIds.includes(a.id) ? { ...a, clientMessageId: clientId } : a,
+        ),
+      )
       // These files are now sent — drop them from the pending tray.
       setPendingFiles((prev) => {
         prev
@@ -799,7 +833,12 @@ export default function ChatPage() {
             key={m.id}
             message={m}
             pending={m.id === awaitingReplyId}
-            attachments={attachments.filter((a) => a.clientMessageId === m.client_message_id)}
+            attachments={attachments.filter(
+              // Only attachments bound to THIS message: both ids must exist
+              // and match, so an unlinked attachment (null) can never light
+              // up every bubble (null === null matched assistant replies).
+              (a) => a.clientMessageId !== null && m.client_message_id !== null && a.clientMessageId === m.client_message_id,
+            )}
             onReplay={
               mode === 'voice' && m.role === 'assistant' && isTtsSupported()
                 ? () => speak(m.content, ttsLangsFor(language))
@@ -934,12 +973,13 @@ export default function ChatPage() {
                 value={composerValue}
                 onChange={(e) => setDraft(e.target.value.slice(0, MAX_CHARS))}
                 onKeyDown={onKeyDown}
+                onPaste={onPaste}
                 placeholder={
                   expired
                     ? 'This assessment has expired.'
                     : mode === 'voice'
                       ? 'Tap Speak, say your answer, then tap Stop — or type here…'
-                      : 'Describe how you feel…'
+                      : 'Describe how you feel… (you can paste a photo or report)'
                 }
                 disabled={sending || expired}
                 rows={2}

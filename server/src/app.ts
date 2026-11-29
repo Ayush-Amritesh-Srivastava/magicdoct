@@ -10,6 +10,7 @@ import { attachmentsRouter } from './routes/attachments.js';
 import { reportRouter } from './routes/report.js';
 import { cleanupRouter } from './routes/cleanup.js';
 import { appointmentsRouter } from './routes/appointments.js';
+import { doctorsRouter } from './routes/doctors.js';
 
 /**
  * Express app factory (dependency-injected where needed for tests).
@@ -48,6 +49,7 @@ export function createApp() {
   app.use('/api', attachmentsRouter);
   app.use('/api', reportRouter);
   app.use('/api', appointmentsRouter);
+  app.use('/api', doctorsRouter);
   app.use('/api', cleanupRouter);
 
   // Unknown API endpoints → structured 404.

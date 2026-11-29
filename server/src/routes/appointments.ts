@@ -257,7 +257,7 @@ appointmentsRouter.post(
  * (migration 0006), so a report found here is only ever surfaced inside that
  * window — the report/PDF access paths still enforce expiry independently.
  */
-async function findLinkedReport(
+export async function findLinkedReport(
   supabase: ReturnType<typeof getSupabaseAdmin>,
   userId: string,
   appointmentId: string,

@@ -383,7 +383,7 @@ const faqs = [
   },
   {
     q: 'Can I come back to an assessment later?',
-    a: 'Yes, as long as it is still within its retention window. Sign in and use “Continue assessment” on your dashboard. Once the deadline passes, you can start a fresh one.',
+    a: 'Yes, as long as it is still within its retention window. Open the invite link you were emailed again — it rejoins the same assessment. Once the deadline passes, you can start a fresh one.',
   },
   {
     q: 'What happens in an emergency?',

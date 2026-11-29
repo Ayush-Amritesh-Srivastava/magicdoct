@@ -353,12 +353,8 @@ export default function ReportPage() {
           <Button onClick={() => void onDownload()} loading={downloading} disabled={expired}>
             <Download className="size-4" aria-hidden="true" /> Download PDF
           </Button>
-          <Link
-            to={isPatient ? `${routes.chatNew}&as=patient` : routes.chatNew}
-            className={buttonVariants({ variant: 'default' })}
-          >
-            Start new assessment
-          </Link>
+          {/* No "Start new assessment" here: a new one starts from a fresh
+              invite link, not from a finished report. */}
           {!isPatient && (
             <Link to={routes.dashboard} className={buttonVariants({ variant: 'outline' })}>
               Back to dashboard

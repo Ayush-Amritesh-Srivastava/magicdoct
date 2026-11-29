@@ -1,9 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { AlertTriangle, Check, Plus, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, ClipboardCopy, Plus, Stethoscope, Trash2 } from 'lucide-react'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { usePractice } from '@/features/practice/PracticeProvider'
-import { fetchDoctors, updateDoctors } from '@/features/practice/practiceApi'
+import {
+  createAccountDoctor,
+  deleteAccountDoctor,
+  fetchAccountDoctors,
+  type AccountDoctor,
+} from '@/features/doctors/doctorsApi'
 import { getSupabase } from '@/lib/supabase'
 import { apiFetch, ApiError } from '@/lib/api'
 import { getErrorMessage } from '@/lib/errors'
@@ -18,108 +23,114 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 const CONFIRM_PHRASE = 'DELETE'
 
 /**
- * Organisation doctors (migration 0007).
+ * Organisation doctors + their generated login credentials (migration 0007
+ * rows, credentials in the `doctor-credentials` CSV bucket).
  *
- * The setup form only runs once — it redirects to the dashboard as soon as
- * the practice exists — so this card is where the doctor list is edited
- * afterwards: add rows, remove rows (always at least one, at most 50), save.
- * The write goes through the backend, which re-verifies the JWT, checks the
- * practice belongs to this user, and re-points `practices.doctor_name` at the
- * first entry so the invite-email fallback follows the list.
+ * Adding a doctor takes only a NAME: the backend generates the
+ * `DOC-XXXXXX` id and the password and stores them in the CSV, and this card
+ * reads them back so the admin can hand them to the doctor in person. Each
+ * row can be copied to the clipboard and removed (removing revokes the
+ * doctor's login immediately).
  */
 function DoctorsCard() {
-  const { practice, loading: practiceLoading, refresh } = usePractice()
-  const { user } = useAuth()
+  const { practice, loading: practiceLoading } = usePractice()
 
-  const [doctors, setDoctors] = useState<string[]>([''])
-  const [rowErrors, setRowErrors] = useState<Partial<Record<number, string>>>({})
+  const [doctors, setDoctors] = useState<AccountDoctor[] | null>(null)
+  const [newName, setNewName] = useState('')
+  const [nameError, setNameError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [removingId, setRemovingId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
 
-  // Load the current list once the user (and thus the practice) is known.
-  useEffect(() => {
-    if (!user) return
-    let cancelled = false
+  const load = useCallback(async () => {
     setLoading(true)
     setLoadError(null)
-    fetchDoctors(user.id)
-      .then((rows) => {
-        if (!cancelled) setDoctors(rows.length ? rows.map((d) => d.name) : [''])
-      })
-      .catch((e) => {
-        if (!cancelled) setLoadError(getErrorMessage(e))
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
+    try {
+      setDoctors(await fetchAccountDoctors())
+    } catch (e) {
+      setLoadError(getErrorMessage(e))
+    } finally {
+      setLoading(false)
     }
-  }, [user])
+  }, [])
 
-  function setDoctor(index: number, value: string) {
-    setDoctors((prev) => prev.map((d, i) => (i === index ? value : d)))
-    setRowErrors((prev) => (prev[index] ? { ...prev, [index]: undefined } : prev))
-    setSaved(false)
-  }
+  useEffect(() => {
+    if (practice) void load()
+    else if (!practiceLoading) setLoading(false)
+  }, [practice, practiceLoading, load])
 
-  function addDoctor() {
-    setDoctors((prev) => [...prev, ''])
-    setSaved(false)
-  }
-
-  /** Remove a row; always keeps at least one — an empty list cannot be booked against. */
-  function removeDoctor(index: number) {
-    setDoctors((prev) => prev.filter((_, i) => i !== index))
-    setRowErrors({})
-    setSaved(false)
-  }
-
-  async function onSave(e: React.FormEvent) {
+  async function onAdd(e: React.FormEvent) {
     e.preventDefault()
-    setSaveError(null)
-    setSaved(false)
+    setError(null)
+    setNameError(null)
 
-    const names = doctors.map((d) => d.trim())
-    const errs: Record<number, string> = {}
-    names.forEach((name, i) => {
-      if (!name) errs[i] = 'Enter the doctor name.'
-      else if (name.length > 120) errs[i] = 'Keep the name to 120 characters.'
-    })
-    if (Object.keys(errs).length) {
-      setRowErrors(errs)
+    const name = newName.trim()
+    if (!name) {
+      setNameError('Enter the doctor name.')
+      return
+    }
+    if (name.length > 120) {
+      setNameError('Keep the name to 120 characters.')
       return
     }
 
-    setRowErrors({})
-    setSaving(true)
+    setAdding(true)
     try {
-      const token = (await getSupabase().auth.getSession()).data.session?.access_token
-      if (!token) throw new ApiError(401, 'unauthorized', 'Please sign in again.')
-      await updateDoctors(
-        names.map((name) => ({ name })),
-        token,
-      )
-      // The first name is the practice's primary — refresh the sidebar block.
-      await refresh()
-      setSaved(true)
+      const created = await createAccountDoctor(name)
+      setDoctors((prev) => [...(prev ?? []), created])
+      setNewName('')
     } catch (e) {
-      setSaveError(getErrorMessage(e))
+      setError(getErrorMessage(e))
     } finally {
-      setSaving(false)
+      setAdding(false)
+    }
+  }
+
+  /** Two-step confirm: first click arms, second click removes the doctor. */
+  async function onRemove(doctor: AccountDoctor) {
+    if (removingId !== doctor.id) {
+      setRemovingId(doctor.id)
+      setError(null)
+      return
+    }
+    setError(null)
+    try {
+      await deleteAccountDoctor(doctor.id)
+      setDoctors((prev) => (prev ?? []).filter((d) => d.id !== doctor.id))
+    } catch (e) {
+      setError(getErrorMessage(e))
+    } finally {
+      setRemovingId(null)
+    }
+  }
+
+  async function onCopy(value: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedId(key)
+      window.setTimeout(() => setCopiedId((cur) => (cur === key ? null : cur)), 1500)
+    } catch {
+      // Clipboard blocked — the value is on screen anyway.
     }
   }
 
   return (
     <Card className="mt-6">
       <CardHeader>
-        <CardTitle className="text-base">Organisation doctors</CardTitle>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Stethoscope className="size-4 text-primary" aria-hidden="true" />
+          Organisation doctors
+        </CardTitle>
         <CardDescription>
-          The doctors patients can be booked with. The first is your primary doctor; add up to 50 and pick one while
-          booking an appointment.
+          Add a doctor by name — a login id (<span className="font-mono">DOC-XXXXXX</span>) and password are generated
+          automatically and shown here. Give them to the doctor, who signs in at{' '}
+          <Link to={routes.doctorLogin} className="text-primary underline-offset-4 hover:underline">
+            Doctor sign in
+          </Link>
+          . Pick one while booking an appointment (up to 50).
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -135,78 +146,113 @@ function DoctorsCard() {
             </Link>
           </div>
         ) : (
-          <form onSubmit={(e) => void onSave(e)} noValidate className="flex flex-col gap-3">
+          <div className="flex flex-col gap-3">
             {loadError && (
               <Alert variant="destructive" live>
                 <AlertTitle>Could not load your doctors</AlertTitle>
                 <AlertDescription className="flex items-center gap-3">
                   <span>{loadError}</span>
-                  <Button type="button" variant="outline" size="sm" onClick={() => window.location.reload()}>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
                     Retry
                   </Button>
                 </AlertDescription>
               </Alert>
             )}
 
-            {saveError && (
+            {error && (
               <Alert variant="destructive" live>
-                <AlertTitle>Could not save your doctors</AlertTitle>
-                <AlertDescription>{saveError}</AlertDescription>
+                <AlertDescription>{error}</AlertDescription>
               </Alert>
             )}
 
-            {doctors.map((doctor, index) => (
-              <div key={index} className="flex items-start gap-2">
-                <div className="flex-1">
-                  <Label htmlFor={`settings-doctors.${index}`} className="sr-only">
-                    Doctor {index + 1} name
-                  </Label>
-                  <Input
-                    id={`settings-doctors.${index}`}
-                    value={doctor}
-                    onChange={(e) => setDoctor(index, e.target.value)}
-                    autoComplete="name"
-                    placeholder={index === 0 ? 'Dr. A. Sharma' : 'Dr. B. Rao'}
-                    aria-invalid={Boolean(rowErrors[index])}
-                    aria-describedby={rowErrors[index] ? `settings-doctors.${index}-error` : undefined}
-                  />
-                  {rowErrors[index] && (
-                    <p id={`settings-doctors.${index}-error`} className="mt-1.5 text-xs text-destructive">
-                      {rowErrors[index]}
-                    </p>
-                  )}
-                </div>
-                {doctors.length > 1 && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => removeDoctor(index)}
-                    aria-label={`Remove doctor ${index + 1}`}
-                    className="mt-0.5"
-                  >
-                    <X className="size-4" aria-hidden="true" />
-                  </Button>
+            {(doctors?.length ?? 0) > 0 && (
+              <ul className="flex flex-col gap-2">
+                {doctors!.map((d) => (
+                  <li key={d.id} className="rounded-lg border bg-muted/40 px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium">{d.name}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void onRemove(d)}
+                        aria-label={`Remove ${d.name}`}
+                      >
+                        <Trash2 className="size-4" aria-hidden="true" />
+                        {removingId === d.id ? 'Confirm remove?' : 'Remove'}
+                      </Button>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+                      <span className="text-muted-foreground">ID</span>
+                      <code className="rounded bg-background px-2 py-1 font-mono">{d.doctorId ?? '—'}</code>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void onCopy(d.doctorId ?? '', `id-${d.id}`)}
+                        aria-label={`Copy id for ${d.name}`}
+                      >
+                        {copiedId === `id-${d.id}` ? (
+                          <Check className="size-4 text-primary" aria-hidden="true" />
+                        ) : (
+                          <ClipboardCopy className="size-4" aria-hidden="true" />
+                        )}
+                        Copy
+                      </Button>
+                      <span className="ml-2 text-muted-foreground">Password</span>
+                      <code className="rounded bg-background px-2 py-1 font-mono">{d.password ?? '—'}</code>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void onCopy(d.password ?? '', `pw-${d.id}`)}
+                        aria-label={`Copy password for ${d.name}`}
+                      >
+                        {copiedId === `pw-${d.id}` ? (
+                          <Check className="size-4 text-primary" aria-hidden="true" />
+                        ) : (
+                          <ClipboardCopy className="size-4" aria-hidden="true" />
+                        )}
+                        Copy
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {doctors?.length === 0 && (
+              <p className="text-sm text-muted-foreground">No doctors yet — add your first one below.</p>
+            )}
+
+            <form onSubmit={(e) => void onAdd(e)} noValidate className="flex flex-wrap items-end gap-3">
+              <div className="min-w-56 flex-1">
+                <Label htmlFor="settings-add-doctor">Doctor name</Label>
+                <Input
+                  id="settings-add-doctor"
+                  value={newName}
+                  onChange={(e) => {
+                    setNewName(e.target.value)
+                    setNameError(null)
+                  }}
+                  autoComplete="off"
+                  placeholder="Dr. A. Sharma"
+                  className="mt-2"
+                  aria-invalid={Boolean(nameError)}
+                  aria-describedby={nameError ? 'settings-add-doctor-error' : undefined}
+                />
+                {nameError && (
+                  <p id="settings-add-doctor-error" className="mt-1.5 text-xs text-destructive">
+                    {nameError}
+                  </p>
                 )}
               </div>
-            ))}
-
-            <div className="flex flex-wrap items-center gap-3">
-              <Button type="button" variant="outline" size="sm" onClick={addDoctor}>
+              <Button type="submit" size="sm" loading={adding}>
                 <Plus className="size-4" aria-hidden="true" />
                 Add doctor
               </Button>
-              <Button type="submit" size="sm" loading={saving}>
-                Save doctors
-              </Button>
-              {saved && (
-                <span className="flex items-center gap-1.5 text-sm text-success">
-                  <Check className="size-4" aria-hidden="true" />
-                  Saved
-                </span>
-              )}
-            </div>
-          </form>
+            </form>
+          </div>
         )}
       </CardContent>
     </Card>

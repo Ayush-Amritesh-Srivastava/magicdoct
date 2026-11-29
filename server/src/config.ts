@@ -26,6 +26,12 @@ const envSchema = z.object({
   GROQ_VISION_MODEL: z.string().min(1).default('qwen/qwen3.8-27b'),
   /** Private storage bucket for chat attachments (photos, test reports). */
   SUPABASE_ATTACHMENTS_BUCKET: z.string().min(1).default('chat-attachments'),
+  /** Private bucket holding the organisation doctor credentials CSV. */
+  DOCTOR_CREDENTIALS_BUCKET: z.string().min(1).default('doctor-credentials'),
+  /** Secret used to sign doctor-login tokens (stateless, no Supabase auth). */
+  DOCTOR_SESSION_SECRET: z.string().min(16).optional(),
+  /** How long a doctor login stays valid. */
+  DOCTOR_SESSION_TTL_HOURS: z.coerce.number().positive().max(720).default(12),
   /** Interview depth: the AI asks at least this many questions (except urgent cases). */
   INTERVIEW_MIN_QUESTIONS: z.coerce.number().int().positive().default(10),
   /** Hard cap — the interview always concludes by this many questions. */
@@ -98,6 +104,11 @@ export const config = {
   attachments: {
     bucket: env.SUPABASE_ATTACHMENTS_BUCKET,
     maxBytes: env.MAX_ATTACHMENT_BYTES,
+  },
+  doctors: {
+    bucket: env.DOCTOR_CREDENTIALS_BUCKET,
+    sessionSecret: env.DOCTOR_SESSION_SECRET ?? '',
+    sessionTtlMs: Math.round(env.DOCTOR_SESSION_TTL_HOURS * 3_600_000),
   },
   interview: {
     minQuestions: env.INTERVIEW_MIN_QUESTIONS,

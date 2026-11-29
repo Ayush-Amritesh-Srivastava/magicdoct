@@ -5,6 +5,7 @@ import { validateBody } from '../middleware/validate.js';
 import { getSupabaseAdmin } from '../lib/supabaseAdmin.js';
 import { errors } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+import { addCredential } from '../services/doctorCredentials.js';
 
 export const accountRouter = Router();
 
@@ -168,9 +169,10 @@ accountRouter.post(
 
       // The organisation profile is incomplete without its doctors, so a
       // failed doctors insert must not leave a doctorless practice behind.
-      const { error: doctorsError } = await supabase
+      const { data: insertedDoctors, error: doctorsError } = await supabase
         .from('doctors')
-        .insert(doctorRows(userId, practice.id, input));
+        .insert(doctorRows(userId, practice.id, input))
+        .select('id, name');
 
       if (doctorsError) {
         await supabase.from('practices').delete().eq('id', practice.id);
@@ -184,6 +186,21 @@ accountRouter.post(
         }
         logger.error('doctors_create_failed', { userId, reason: doctorsError.message });
         throw errors.internal();
+      }
+
+      // Every doctor added at setup also gets a generated id + password in
+      // the credentials CSV — best effort, so a storage hiccup never blocks
+      // creating the practice (the org can re-add and the row stays valid).
+      for (const row of (insertedDoctors ?? []) as { id: string; name: string }[]) {
+        try {
+          await addCredential({ practiceId: practice.id, rowId: row.id, name: row.name });
+        } catch (credentialError) {
+          logger.warn('doctor_credentials_create_failed', {
+            userId,
+            rowId: row.id,
+            reason: credentialError instanceof Error ? credentialError.message : String(credentialError),
+          });
+        }
       }
 
       logger.info('practice_created', { userId, practiceId: practice.id, doctors: input.doctors.length });

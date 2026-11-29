@@ -1,5 +1,5 @@
 import type { ElementType } from 'react'
-import { CalendarDays, Database, LayoutDashboard, Plus, Settings, ShieldCheck } from 'lucide-react'
+import { CalendarDays, Database, LayoutDashboard, Settings, ShieldCheck } from 'lucide-react'
 import { routes } from '@/lib/routes'
 
 export interface NavItem {
@@ -14,16 +14,17 @@ export interface NavItem {
 /**
  * Sidebar sections, in display order.
  *
- * "New assessment", "Appointments" and "Connect database" are
- * practice-scoped: an assessment belongs to a practice, appointments are
- * booked against it, and the connection snippets read that appointment
- * data — so all three stay locked until the account exists. Dashboard,
+ * "Appointments" and "Connect database" are practice-scoped: appointments
+ * are booked against the practice, and the connection snippets read that
+ * appointment data — so both stay locked until the account exists. Dashboard,
  * privacy and account settings stay open — the dashboard is where the
  * setup prompt lives.
+ *
+ * There is deliberately NO "New assessment" entry: assessments are started
+ * by patients from their invite link, not from the organisation's sidebar.
  */
 export const appNav: NavItem[] = [
   { label: 'Dashboard', to: routes.dashboard, icon: LayoutDashboard },
-  { label: 'New assessment', to: routes.chatNew, icon: Plus, requiresPractice: true },
   { label: 'Appointments', to: routes.appointments, icon: CalendarDays, requiresPractice: true },
   { label: 'Connect database', to: routes.connect, icon: Database, requiresPractice: true },
   { label: 'Privacy & data', to: routes.privacy, icon: ShieldCheck },

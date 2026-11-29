@@ -19,6 +19,8 @@ import SetupPage from '@/pages/SetupPage'
 import AppointmentsPage from '@/pages/AppointmentsPage'
 import ConnectDatabasePage from '@/pages/ConnectDatabasePage'
 import InvitePage from '@/pages/InvitePage'
+import DoctorLoginPage from '@/pages/DoctorLoginPage'
+import DoctorPage from '@/pages/DoctorPage'
 import { routes } from '@/lib/routes'
 
 /** Protected page wrapped in the authenticated app shell. */
@@ -85,8 +87,8 @@ export default function App() {
                 </Protected>
               }
             />
-            {/* Continuing an assessment stays reachable from the dashboard,
-                even for accounts created before practice accounts existed. */}
+            {/* Chat — reachable from an invite link or a report; the
+                organisation's sidebar has no "new assessment" entry. */}
             <Route
               path={routes.chat}
               element={
@@ -103,6 +105,11 @@ export default function App() {
                 </Protected>
               }
             />
+
+            {/* Doctor sign-in — CSV credentials, no Supabase account, so it
+                sits outside RequireAuth and renders its own shell. */}
+            <Route path={routes.doctorLogin} element={<DoctorLoginPage />} />
+            <Route path={routes.doctor} element={<DoctorPage />} />
 
             {/* Public — the emailed invite link, openable before sign-in */}
             <Route path={routes.inviteRaw} element={<InvitePage />} />

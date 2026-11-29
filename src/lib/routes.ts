@@ -26,5 +26,12 @@ export const routes = {
   inviteRaw: '/invite/:token',
   invite: (token: string) => `/invite/${token}`,
   privacy: '/privacy',
+  /**
+   * Doctor sign-in: the organisation's doctors enter the generated
+   * DOC-XXXXXX id + password (no Supabase account involved).
+   */
+  doctorLogin: '/doctor/login',
+  /** A signed-in doctor's own view — their schedule, nearest first. */
+  doctor: '/doctor',
   notFound: '*',
 } as const

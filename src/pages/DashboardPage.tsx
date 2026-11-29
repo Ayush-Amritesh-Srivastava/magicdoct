@@ -1,9 +1,22 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, FileText, Hourglass, Lock, Plus, RefreshCw, TimerReset } from 'lucide-react'
+import {
+  ArrowLeft,
+  Check,
+  ClipboardCopy,
+  FileText,
+  Hourglass,
+  Lock,
+  Plus,
+  RefreshCw,
+  Stethoscope,
+  TimerReset,
+  Trash2,
+} from 'lucide-react'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { usePractice } from '@/features/practice/PracticeProvider'
-import { fetchDashboardConversations, type DashboardConversation } from '@/features/conversations/conversationApi'
+import { deleteConversation, fetchDashboardConversations, type DashboardConversation } from '@/features/conversations/conversationApi'
+import { fetchAccountDoctors, type AccountDoctor } from '@/features/doctors/doctorsApi'
 import { formatDateTime, formatRemaining } from '@/lib/expiry'
 import { getErrorMessage } from '@/lib/errors'
 import { routes } from '@/lib/routes'
@@ -13,12 +26,28 @@ import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 
+/**
+ * Organisation dashboard.
+ *
+ * Two jobs only: (1) the doctor-login card + the list of generated doctor
+ * credentials, so the org can hand each doctor their id/password; and (2) the
+ * organisation's own assessments with a Delete action. There is deliberately
+ * no "Continue"/"Start new assessment" here — continuing an assessment is
+ * the patient's job (they hold the emailed invite link), and new ones are
+ * started by patients from their invite.
+ */
 export default function DashboardPage() {
   const { user, configured } = useAuth()
   const { practice, loading: practiceLoading } = usePractice()
   const [items, setItems] = useState<DashboardConversation[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const [doctors, setDoctors] = useState<AccountDoctor[] | null>(null)
+  const [doctorsError, setDoctorsError] = useState<string | null>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
 
   // No practice account yet → the practice-scoped sections stay locked.
   const needsSetup = !practiceLoading && !practice
@@ -36,9 +65,51 @@ export default function DashboardPage() {
     }
   }, [user])
 
+  const loadDoctors = useCallback(async () => {
+    if (!user || needsSetup) return
+    setDoctorsError(null)
+    try {
+      setDoctors(await fetchAccountDoctors())
+    } catch (e) {
+      setDoctorsError(getErrorMessage(e))
+    }
+  }, [user, needsSetup])
+
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    void loadDoctors()
+  }, [loadDoctors])
+
+  /** Two-step confirm: first click arms, second click inside the card deletes. */
+  async function onDelete(c: DashboardConversation) {
+    if (deletingId !== c.id) {
+      setDeletingId(c.id)
+      setDeleteError(null)
+      return
+    }
+    setDeleteError(null)
+    try {
+      await deleteConversation(c.id)
+      setItems((prev) => (prev ?? []).filter((item) => item.id !== c.id))
+    } catch (e) {
+      setDeleteError(getErrorMessage(e))
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  async function onCopy(value: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedId(key)
+      window.setTimeout(() => setCopiedId((cur) => (cur === key ? null : cur)), 1500)
+    } catch {
+      // Clipboard blocked — the value is on screen anyway.
+    }
+  }
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6">
@@ -47,20 +118,11 @@ export default function DashboardPage() {
       </Link>
 
       {/* Welcome */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Welcome back</h1>
-          <p className="mt-1 text-muted-foreground">
-            {user?.email ? `Signed in as ${user.email}` : 'Start or continue a health assessment.'}
-          </p>
-        </div>
-        <Link
-          to={needsSetup ? routes.setup : routes.chatNew}
-          className={buttonVariants({ size: 'lg' })}
-        >
-          {needsSetup ? <Lock className="size-4" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
-          {needsSetup ? 'Set up your practice' : 'Start new assessment'}
-        </Link>
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Welcome back</h1>
+        <p className="mt-1 text-muted-foreground">
+          {user?.email ? `Signed in as ${user.email}` : 'Your organisation dashboard.'}
+        </p>
       </div>
 
       {!configured && (
@@ -73,13 +135,13 @@ export default function DashboardPage() {
         </Alert>
       )}
 
-      {/* Practice-account prompt: the sidebar locks New assessment + Appointments until this exists. */}
+      {/* Practice-account prompt */}
       {needsSetup && (
         <Alert variant="warning" className="mt-6">
           <AlertTitle>Your practice account is not set up yet</AlertTitle>
           <AlertDescription>
             Add your practice name, doctor, and address once to unlock the rest of the sidebar. This is your
-            organisation&apos;s profile, not a health record.
+            organisation's profile, not a health record.
             <span className="mt-3 block">
               <Link to={routes.setup} className={buttonVariants({ size: 'sm' })}>
                 <Lock className="size-4" aria-hidden="true" />
@@ -90,6 +152,106 @@ export default function DashboardPage() {
         </Alert>
       )}
 
+      {/* Doctor login + credentials */}
+      {!needsSetup && (
+        <Card className="mt-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <Stethoscope className="size-5 text-primary" aria-hidden="true" />
+              Doctor login
+            </CardTitle>
+            <CardDescription>
+              Your doctors sign in with a generated id and password — no email account needed. Give each doctor their
+              credentials below (also available in{' '}
+              <Link to={routes.settings} className="text-primary underline-offset-4 hover:underline">
+                Account settings
+              </Link>
+              ).
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex flex-wrap gap-2">
+              <Link to={routes.doctorLogin} className={buttonVariants({ size: 'sm' })}>
+                <Stethoscope className="size-4" aria-hidden="true" />
+                Doctor sign in
+              </Link>
+            </div>
+
+            {doctorsError && (
+              <Alert variant="destructive" live>
+                <AlertTitle>Could not load your doctors</AlertTitle>
+                <AlertDescription className="flex items-center gap-3">
+                  <span>{doctorsError}</span>
+                  <Button variant="outline" size="sm" onClick={() => void loadDoctors()}>
+                    <RefreshCw className="size-4" aria-hidden="true" />
+                    Retry
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {!doctorsError && doctors === null && (
+              <div className="flex flex-col gap-2">
+                <Skeleton className="h-12 rounded-lg" />
+                <Skeleton className="h-12 rounded-lg" />
+              </div>
+            )}
+
+            {!doctorsError && doctors !== null && (
+              <ul className="flex flex-col gap-2">
+                {doctors.map((d) => (
+                  <li
+                    key={d.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2"
+                  >
+                    <span className="font-medium">{d.name}</span>
+                    <span className="flex flex-wrap items-center gap-2 text-sm">
+                      <code className="rounded bg-background px-2 py-1 font-mono">{d.doctorId ?? '—'}</code>
+                      <button
+                        type="button"
+                        className={buttonVariants({ variant: 'ghost', size: 'sm' })}
+                        onClick={() => void onCopy(d.doctorId ?? '', `id-${d.id}`)}
+                        aria-label={`Copy doctor id for ${d.name}`}
+                      >
+                        {copiedId === `id-${d.id}` ? (
+                          <Check className="size-4 text-primary" aria-hidden="true" />
+                        ) : (
+                          <ClipboardCopy className="size-4" aria-hidden="true" />
+                        )}
+                        Copy id
+                      </button>
+                      <code className="rounded bg-background px-2 py-1 font-mono">{d.password ?? '—'}</code>
+                      <button
+                        type="button"
+                        className={buttonVariants({ variant: 'ghost', size: 'sm' })}
+                        onClick={() => void onCopy(d.password ?? '', `pw-${d.id}`)}
+                        aria-label={`Copy password for ${d.name}`}
+                      >
+                        {copiedId === `pw-${d.id}` ? (
+                          <Check className="size-4 text-primary" aria-hidden="true" />
+                        ) : (
+                          <ClipboardCopy className="size-4" aria-hidden="true" />
+                        )}
+                        Copy password
+                      </button>
+                    </span>
+                  </li>
+                ))}
+                {doctors.length === 0 && (
+                  <li className="text-sm text-muted-foreground">
+                    No doctors yet — add one in{' '}
+                    <Link to={routes.settings} className="text-primary underline-offset-4 hover:underline">
+                      Account settings
+                    </Link>
+                    .
+                  </li>
+                )}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Retention notice */}
       <Card className="mt-6">
         <CardContent className="flex items-start gap-3 pt-6">
@@ -97,8 +259,8 @@ export default function DashboardPage() {
           <p className="text-sm text-muted-foreground">
             Each assessment has a fixed lifetime, counted from the moment it is created. For a booked visit the
             window is <strong className="text-foreground">6 hours</strong>; for an unbooked assessment it is 24 hours.
-            Continuing the chat does not extend it. After that, the conversation, its messages, and any report are
-            permanently deleted and become inaccessible immediately at the deadline.
+            After that, the conversation, its messages, and any report are permanently deleted and become
+            inaccessible immediately at the deadline. You can also delete an assessment yourself at any time.
           </p>
         </CardContent>
       </Card>
@@ -114,6 +276,13 @@ export default function DashboardPage() {
             </Button>
           )}
         </div>
+
+        {deleteError && (
+          <Alert variant="destructive" className="mb-4" live>
+            <AlertTitle>Could not delete the assessment</AlertTitle>
+            <AlertDescription>{deleteError}</AlertDescription>
+          </Alert>
+        )}
 
         {loading && (
           <div className="grid gap-4 sm:grid-cols-2">
@@ -144,15 +313,21 @@ export default function DashboardPage() {
               </span>
               <CardTitle>No assessments yet</CardTitle>
               <CardDescription>
-                When you start an assessment, it will appear here so you can continue it until it expires.
+                {needsSetup
+                  ? 'When you start an assessment, it will appear here so you can delete or review it until it expires.'
+                  : 'Assessments appear here once a patient starts one from their invite link. You can delete any of them below.'}
               </CardDescription>
             </CardHeader>
-            <CardContent className="flex justify-center">
-              <Link to={routes.chatNew} className={buttonVariants()}>
-                <Plus className="size-4" aria-hidden="true" />
-                Start your first assessment
-              </Link>
-            </CardContent>
+            {/* Individuals (no organisation yet) still need a way in — the
+                ORGANISATION dashboard never offers starting an assessment. */}
+            {needsSetup && (
+              <CardContent className="flex justify-center">
+                <Link to={routes.chatNew} className={buttonVariants()}>
+                  <Plus className="size-4" aria-hidden="true" />
+                  Start your first assessment
+                </Link>
+              </CardContent>
+            )}
           </Card>
         )}
 
@@ -180,15 +355,23 @@ export default function DashboardPage() {
                       Expires in {formatRemaining(c.expires_at)}
                     </p>
                     <div className="flex flex-wrap gap-2">
-                      <Link to={`${routes.chat}?c=${c.id}`} className={buttonVariants({ size: 'sm' })}>
-                        {c.hasReport ? 'Review' : 'Continue'}
-                      </Link>
                       {c.hasReport && (
                         <Link to={routes.report(c.id)} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                           <FileText className="size-4" aria-hidden="true" />
                           View report
                         </Link>
                       )}
+                      <button
+                        type="button"
+                        className={buttonVariants({
+                          variant: deletingId === c.id ? 'destructive' : 'outline',
+                          size: 'sm',
+                        })}
+                        onClick={() => void onDelete(c)}
+                      >
+                        <Trash2 className="size-4" aria-hidden="true" />
+                        {deletingId === c.id ? 'Click again to confirm' : 'Delete assessment'}
+                      </button>
                     </div>
                   </CardContent>
                 </Card>

@@ -31,7 +31,6 @@ describe('AppShell sidebar', () => {
     renderShell()
 
     // Locked sections fall through to the setup page.
-    expect(screen.getByRole('link', { name: /New assessment/ })).toHaveAttribute('href', '/setup')
     expect(screen.getByRole('link', { name: /Appointments/ })).toHaveAttribute('href', '/setup')
     expect(screen.getAllByText('Locked until your practice account is created').length).toBeGreaterThan(0)
 
@@ -67,7 +66,7 @@ describe('AppShell sidebar', () => {
     }
     renderShell()
 
-    expect(screen.getByRole('link', { name: /New assessment/ })).toHaveAttribute('href', '/chat?new=1')
+    expect(screen.queryByRole('link', { name: /New assessment/ })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Appointments/ })).toHaveAttribute('href', '/appointments')
     expect(screen.queryByText('Locked until your practice account is created')).not.toBeInTheDocument()
 
@@ -83,6 +82,6 @@ describe('AppShell sidebar', () => {
 
     expect(screen.queryByRole('link', { name: /Set up your practice/ })).not.toBeInTheDocument()
     // Sections stay locked — and point at setup — until the lookup settles.
-    expect(screen.getByRole('link', { name: /New assessment/ })).toHaveAttribute('href', '/setup')
+    expect(screen.getByRole('link', { name: /Appointments/ })).toHaveAttribute('href', '/setup')
   })
 })

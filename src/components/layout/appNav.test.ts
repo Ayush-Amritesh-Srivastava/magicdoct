@@ -9,10 +9,9 @@ const byLabel = (label: string) => {
 }
 
 describe('sidebar sections', () => {
-  it('offers dashboard, new assessment, appointments, connect database, privacy and settings', () => {
+  it('offers dashboard, appointments, connect database, privacy and settings', () => {
     expect(appNav.map((i) => i.label)).toEqual([
       'Dashboard',
-      'New assessment',
       'Appointments',
       'Connect database',
       'Privacy & data',
@@ -20,8 +19,12 @@ describe('sidebar sections', () => {
     ])
   })
 
+  it('has no "New assessment" entry — patients start assessments from their invite link', () => {
+    expect(appNav.some((i) => /assessment/i.test(i.label))).toBe(false)
+    expect(appNav.some((i) => i.to.startsWith('/chat'))).toBe(false)
+  })
+
   it('locks only the sections that need a practice account', () => {
-    expect(isLocked(byLabel('New assessment'), false)).toBe(true)
     expect(isLocked(byLabel('Appointments'), false)).toBe(true)
     expect(isLocked(byLabel('Connect database'), false)).toBe(true)
   })
@@ -37,10 +40,8 @@ describe('sidebar sections', () => {
   })
 
   it('sends locked sections to the setup page, unlocked sections to themselves', () => {
-    expect(navTarget(byLabel('New assessment'), false)).toBe(routes.setup)
     expect(navTarget(byLabel('Appointments'), false)).toBe(routes.setup)
     expect(navTarget(byLabel('Connect database'), false)).toBe(routes.setup)
-    expect(navTarget(byLabel('New assessment'), true)).toBe(routes.chatNew)
     expect(navTarget(byLabel('Appointments'), true)).toBe(routes.appointments)
     expect(navTarget(byLabel('Connect database'), true)).toBe(routes.connect)
     expect(navTarget(byLabel('Dashboard'), false)).toBe(routes.dashboard)
@@ -49,9 +50,9 @@ describe('sidebar sections', () => {
 
 describe('active section', () => {
   it('matches on pathname, ignoring the query string', () => {
-    expect(navPathname(byLabel('New assessment'))).toBe('/chat')
-    expect(isNavActive(byLabel('New assessment'), '/chat', true)).toBe(true)
-    expect(isNavActive(byLabel('New assessment'), '/dashboard', true)).toBe(false)
+    expect(navPathname(byLabel('Appointments'))).toBe('/appointments')
+    expect(isNavActive(byLabel('Appointments'), '/appointments', true)).toBe(true)
+    expect(isNavActive(byLabel('Appointments'), '/dashboard', true)).toBe(false)
   })
 
   it('highlights the locked section that led to the setup page', () => {
