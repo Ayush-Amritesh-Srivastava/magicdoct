@@ -87,6 +87,17 @@ export async function previewInvite(
 }
 
 /**
+ * Cancel a booking. Deleting the row also revokes its invite token, so the
+ * patient's emailed link stops working immediately.
+ */
+export async function deleteAppointment(appointmentId: string, token: string): Promise<void> {
+  await apiFetch<void>(`/api/appointments/${encodeURIComponent(appointmentId)}`, {
+    method: 'DELETE',
+    token,
+  })
+}
+
+/**
  * Look up an invite by its token. Unauthenticated by design — the patient
  * opens this from their email before they have an account.
  */

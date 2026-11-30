@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { AlertTriangle, Check, ClipboardCopy, Plus, Stethoscope, Trash2 } from 'lucide-react'
+import { AlertTriangle, Check, ClipboardCopy, Download, Plus, Stethoscope, Trash2 } from 'lucide-react'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { usePractice } from '@/features/practice/PracticeProvider'
 import {
@@ -117,6 +117,28 @@ function DoctorsCard() {
     }
   }
 
+  /**
+   * Download the credentials as CSV for handover/printing — the same shape
+   * the server stores, minus internals the org never sees (practice/row ids).
+   */
+  function onExportCsv() {
+    if (!doctors?.length) return
+    const escape = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+    const rows = [
+      ['doctor_id', 'name', 'password', 'created_at'],
+      ...doctors.map((d) => [d.doctorId ?? '', d.name, d.password ?? '', d.createdAt]),
+    ]
+    const csv = `${rows.map((r) => r.map(escape).join(',')).join('\n')}\n`
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `doctor-credentials-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <Card className="mt-6">
       <CardHeader>
@@ -166,7 +188,14 @@ function DoctorsCard() {
             )}
 
             {(doctors?.length ?? 0) > 0 && (
-              <ul className="flex flex-col gap-2">
+              <>
+                <div className="flex justify-end">
+                  <Button type="button" variant="ghost" size="sm" onClick={onExportCsv}>
+                    <Download className="size-4" aria-hidden="true" />
+                    Download credentials CSV
+                  </Button>
+                </div>
+                <ul className="flex flex-col gap-2">
                 {doctors!.map((d) => (
                   <li key={d.id} className="rounded-lg border bg-muted/40 px-3 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -219,6 +248,7 @@ function DoctorsCard() {
                   </li>
                 ))}
               </ul>
+              </>
             )}
 
             {doctors?.length === 0 && (

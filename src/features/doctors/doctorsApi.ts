@@ -33,6 +33,8 @@ export interface DoctorAppointment {
   scheduled_for: string
   reason: string | null
   invite_status: string
+  /** Patient invite token — lets the doctor re-share the link in person. */
+  invite_token?: string | null
   doctorName: string
   upcoming: boolean
   report: { conversationId: string; createdAt: string; expiresAt: string } | null

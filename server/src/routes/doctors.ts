@@ -134,6 +134,38 @@ doctorsRouter.get('/doctors/me', requireDoctor, async (req, res, next) => {
  * NEAREST first: upcoming visits ascending from soonest to farthest, then
  * past visits (most recent first) so nothing disappears off the top.
  */
+
+/** Columns the schedule endpoint needs (a full `appointments` row). */
+export interface ScheduleRow {
+  id: string;
+  user_id: string;
+  practice_id: string;
+  doctor_id: string | null;
+  patient_name: string;
+  patient_email: string;
+  scheduled_for: string;
+  reason: string | null;
+  invite_status: string;
+  /** Patient invite token — lets the doctor re-share the link in person. */
+  invite_token?: string | null;
+}
+
+/**
+ * Sort a schedule the way a doctor reads it: the visit happening NEXT is at
+ * the top (soonest first among upcoming), and finished visits below it run
+ * most-recent-first. Pure — exported so tests can pin the ordering down.
+ */
+export function sortSchedule<T extends { scheduled_for: string }>(rows: T[], now: number): T[] {
+  return [...rows].sort((a, b) => {
+    const aAhead = Date.parse(a.scheduled_for) >= now;
+    const bAhead = Date.parse(b.scheduled_for) >= now;
+    if (aAhead !== bAhead) return aAhead ? -1 : 1;
+    return aAhead
+      ? a.scheduled_for.localeCompare(b.scheduled_for) // nearest → farthest
+      : b.scheduled_for.localeCompare(a.scheduled_for); // recent → old
+  });
+}
+
 doctorsRouter.get('/doctors/appointments', requireDoctor, async (req, res, next) => {
   try {
     const session = req.doctor!;
@@ -152,16 +184,7 @@ doctorsRouter.get('/doctors/appointments', requireDoctor, async (req, res, next)
       throw errors.internal();
     }
 
-    const rows = (data ?? []) as {
-      id: string;
-      user_id: string;
-      doctor_id: string | null;
-      patient_name: string;
-      patient_email: string;
-      scheduled_for: string;
-      reason: string | null;
-      invite_status: string;
-    }[];
+    const rows = (data ?? []) as ScheduleRow[];
 
     // Doctor names for the "with …" column come from the practice's own list.
     const { data: doctorRows } = await supabase
@@ -173,22 +196,17 @@ doctorsRouter.get('/doctors/appointments', requireDoctor, async (req, res, next)
     );
 
     const now = Date.now();
+    // Order FIRST (pure, unit-tested), then enrich in parallel — Promise.all
+    // keeps the sorted order.
+    const ordered = sortSchedule(rows, now);
     const withReport = await Promise.all(
-      rows.map(async (row) => ({
+      ordered.map(async (row) => ({
         ...row,
         doctorName: (row.doctor_id && doctorNames.get(row.doctor_id)) || session.name,
         upcoming: Date.parse(row.scheduled_for) >= now,
         report: await findLinkedReport(supabase, row.user_id, row.id),
       })),
     );
-
-    // Nearest → farthest for the ones still ahead; recent → old for the past.
-    withReport.sort((a, b) => {
-      if (a.upcoming !== b.upcoming) return a.upcoming ? -1 : 1;
-      return a.upcoming
-        ? a.scheduled_for.localeCompare(b.scheduled_for)
-        : b.scheduled_for.localeCompare(a.scheduled_for);
-    });
 
     res.json({ appointments: withReport });
   } catch (e) {

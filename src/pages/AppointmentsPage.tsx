@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { z } from 'zod'
-import { CalendarDays, Check, Copy, Eye, FileText } from 'lucide-react'
+import { CalendarDays, Check, Copy, Eye, FileText, Trash2 } from 'lucide-react'
 import { getErrorMessage } from '@/lib/errors'
 import { routes } from '@/lib/routes'
 import { useAuth } from '@/features/auth/AuthProvider'
@@ -9,6 +9,7 @@ import { usePractice } from '@/features/practice/PracticeProvider'
 import { fetchDoctors } from '@/features/practice/practiceApi'
 import {
   createAppointment,
+  deleteAppointment,
   inviteUrl,
   listAppointments,
   previewInvite,
@@ -96,6 +97,11 @@ export default function AppointmentsPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [copiedPreviewSubject, setCopiedPreviewSubject] = useState<string | null>(null)
   const [previews, setPreviews] = useState<Record<string, DevEmailPreview>>({})
+  /** Two-step cancel: holds the id that is armed for removal. */
+  const [cancellingId, setCancellingId] = useState<string | null>(null)
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  /** 'soonest' = nearest visit first (default); 'latest' = most recently booked first. */
+  const [order, setOrder] = useState<'soonest' | 'latest'>('soonest')
 
   const timeZone = practice?.timezone
 
@@ -216,10 +222,35 @@ export default function AppointmentsPage() {
     }
   }
 
-  const sorted = useMemo(
-    () => [...appointments].sort((a, b) => b.scheduled_for.localeCompare(a.scheduled_for)),
-    [appointments],
-  )
+  const sorted = useMemo(() => {
+    const rows = [...appointments]
+    // Default reads the way the doctor's schedule does: nearest visit first.
+    return order === 'soonest'
+      ? rows.sort((a, b) => a.scheduled_for.localeCompare(b.scheduled_for))
+      : rows.sort((a, b) => b.scheduled_for.localeCompare(a.scheduled_for))
+  }, [appointments, order])
+
+  /** Two-step confirm: first click arms the row, the second cancels it. */
+  async function onCancel(appointment: Appointment) {
+    if (cancellingId !== appointment.id) {
+      setCancellingId(appointment.id)
+      setCancelError(null)
+      return
+    }
+    setCancelError(null)
+    try {
+      await deleteAppointment(appointment.id, token)
+      setAppointments((prev) => prev.filter((a) => a.id !== appointment.id))
+      setPreviews((prev) => {
+        const { [appointment.id]: _gone, ...rest } = prev
+        return rest
+      })
+    } catch (e) {
+      setCancelError(getErrorMessage(e))
+    } finally {
+      setCancellingId(null)
+    }
+  }
 
   /**
    * The booked doctor's display name, falling back to the practice's
@@ -399,7 +430,25 @@ export default function AppointmentsPage() {
           </CardContent>
         </Card>
       ) : (
-        <ul className="space-y-4">
+        <>
+          {cancelError && (
+            <Alert variant="destructive" className="mb-4" live>
+              <AlertTitle>Could not cancel the appointment</AlertTitle>
+              <AlertDescription>{cancelError}</AlertDescription>
+            </Alert>
+          )}
+
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-muted-foreground">
+              {sorted.length} appointment{sorted.length === 1 ? '' : 's'}
+            </p>
+            <Button variant="outline" size="sm" onClick={() => setOrder(order === 'soonest' ? 'latest' : 'soonest')}>
+              <CalendarDays className="size-4" aria-hidden="true" />
+              {order === 'soonest' ? 'Soonest first' : 'Latest booked first'}
+            </Button>
+          </div>
+
+          <ul className="space-y-4">
           {sorted.map((a) => (
             <li key={a.id}>
               <Card>
@@ -446,6 +495,16 @@ export default function AppointmentsPage() {
                     <code className="max-w-full truncate rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
                       {inviteUrl(a.invite_token)}
                     </code>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive hover:text-destructive"
+                      onClick={() => void onCancel(a)}
+                      aria-label={`Cancel appointment for ${a.patient_name}`}
+                    >
+                      <Trash2 className="size-4" aria-hidden="true" />
+                      {cancellingId === a.id ? 'Confirm cancel?' : 'Cancel'}
+                    </Button>
                   </div>
 
                   {previews[a.id] && (
@@ -477,7 +536,8 @@ export default function AppointmentsPage() {
               </Card>
             </li>
           ))}
-        </ul>
+          </ul>
+        </>
       )}
 
       <p className="mt-10 text-sm text-muted-foreground">

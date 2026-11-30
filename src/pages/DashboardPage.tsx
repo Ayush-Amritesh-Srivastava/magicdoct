@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowLeft,
+  CalendarDays,
   Check,
   ClipboardCopy,
   FileText,
@@ -17,6 +18,8 @@ import { useAuth } from '@/features/auth/AuthProvider'
 import { usePractice } from '@/features/practice/PracticeProvider'
 import { deleteConversation, fetchDashboardConversations, type DashboardConversation } from '@/features/conversations/conversationApi'
 import { fetchAccountDoctors, type AccountDoctor } from '@/features/doctors/doctorsApi'
+import { listAppointments } from '@/features/appointments/appointmentsApi'
+import type { Appointment } from '@/lib/database.types'
 import { formatDateTime, formatRemaining } from '@/lib/expiry'
 import { getErrorMessage } from '@/lib/errors'
 import { routes } from '@/lib/routes'
@@ -37,7 +40,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
  * started by patients from their invite.
  */
 export default function DashboardPage() {
-  const { user, configured } = useAuth()
+  const { user, session, configured } = useAuth()
   const { practice, loading: practiceLoading } = usePractice()
   const [items, setItems] = useState<DashboardConversation[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -48,6 +51,9 @@ export default function DashboardPage() {
   const [doctors, setDoctors] = useState<AccountDoctor[] | null>(null)
   const [doctorsError, setDoctorsError] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+
+  const [nextVisits, setNextVisits] = useState<Appointment[] | null>(null)
+  const [visitsError, setVisitsError] = useState<string | null>(null)
 
   // No practice account yet → the practice-scoped sections stay locked.
   const needsSetup = !practiceLoading && !practice
@@ -75,6 +81,23 @@ export default function DashboardPage() {
     }
   }, [user, needsSetup])
 
+  const loadVisits = useCallback(async () => {
+    if (!user || needsSetup || !session?.access_token) return
+    setVisitsError(null)
+    try {
+      const res = await listAppointments(session.access_token)
+      const now = Date.now()
+      // Nearest first — the same reading order as the doctor's schedule.
+      setNextVisits(
+        res.appointments
+          .filter((a) => Date.parse(a.scheduled_for) >= now)
+          .sort((a, b) => a.scheduled_for.localeCompare(b.scheduled_for)),
+      )
+    } catch (e) {
+      setVisitsError(getErrorMessage(e))
+    }
+  }, [user, session, needsSetup])
+
   useEffect(() => {
     void load()
   }, [load])
@@ -82,6 +105,10 @@ export default function DashboardPage() {
   useEffect(() => {
     void loadDoctors()
   }, [loadDoctors])
+
+  useEffect(() => {
+    void loadVisits()
+  }, [loadVisits])
 
   /** Two-step confirm: first click arms, second click inside the card deletes. */
   async function onDelete(c: DashboardConversation) {
@@ -248,6 +275,64 @@ export default function DashboardPage() {
                 )}
               </ul>
             )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Next appointments — the nearest visit first, same order the doctor sees. */}
+      {!needsSetup && (
+        <Card className="mt-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <CalendarDays className="size-5 text-primary" aria-hidden="true" />
+              Next appointments
+            </CardTitle>
+            <CardDescription>Your upcoming visits, nearest first.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {visitsError && (
+              <Alert variant="destructive" live>
+                <AlertDescription className="flex items-center gap-3">
+                  <span>{visitsError}</span>
+                  <Button variant="outline" size="sm" onClick={() => void loadVisits()}>
+                    <RefreshCw className="size-4" aria-hidden="true" />
+                    Retry
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {nextVisits === null && !visitsError && (
+              <div className="flex flex-col gap-2">
+                <Skeleton className="h-10 rounded-lg" />
+                <Skeleton className="h-10 rounded-lg" />
+              </div>
+            )}
+
+            {nextVisits !== null && nextVisits.length === 0 && (
+              <p className="text-sm text-muted-foreground">No upcoming appointments yet.</p>
+            )}
+
+            {(nextVisits?.length ?? 0) > 0 && (
+              <ul className="flex flex-col gap-2">
+                {nextVisits!.slice(0, 4).map((a) => (
+                  <li
+                    key={a.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2"
+                  >
+                    <span className="font-medium">{a.patient_name}</span>
+                    <span className="text-sm text-muted-foreground">{formatDateTime(a.scheduled_for)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <Link to={routes.appointments} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                <CalendarDays className="size-4" aria-hidden="true" />
+                Book & manage appointments
+              </Link>
+            </div>
           </CardContent>
         </Card>
       )}

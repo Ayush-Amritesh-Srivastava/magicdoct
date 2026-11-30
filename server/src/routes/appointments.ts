@@ -335,6 +335,33 @@ appointmentsRouter.get('/appointments', requireAuth, async (req, res, next) => {
 });
 
 /**
+ * DELETE /api/appointments/:id — cancel a booking.
+ *
+ * The row owns the invite token, so deleting it also revokes the patient's
+ * link (GET /api/invites/:token 404s from then on). A conversation already
+ * linked to it keeps its data: the FK is ON DELETE SET NULL (migration
+ * 0007) and its retention deadline was computed when the assessment began.
+ */
+appointmentsRouter.delete('/appointments/:id', requireAuth, async (req, res, next) => {
+  try {
+    const userId = req.user!.id;
+    const appointment = await getOwnAppointment(userId, req.params.id);
+    const supabase = getSupabaseAdmin();
+
+    const { error } = await supabase.from('appointments').delete().eq('id', appointment.id);
+    if (error) {
+      logger.error('appointment_delete_failed', { userId, appointmentId: appointment.id, reason: error.message });
+      throw errors.internal();
+    }
+
+    logger.info('appointment_cancelled', { userId, appointmentId: appointment.id });
+    res.status(204).end();
+  } catch (e) {
+    next(e);
+  }
+});
+
+/**
  * POST /api/appointments/:id/preview — render the assessment email only.
  *
  * Nothing is delivered and no row is touched: this exists so the practice
