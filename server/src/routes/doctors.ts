@@ -15,6 +15,12 @@ import {
 } from '../services/doctorCredentials.js';
 import { findLinkedReport } from './appointments.js';
 import { isMissingTable } from './account.js';
+import {
+  appointmentRetentionCutoff,
+  parseAvailability,
+  withPriority,
+  type Availability,
+} from '../lib/schedule.js';
 
 export const doctorsRouter = Router();
 
@@ -85,11 +91,14 @@ doctorsRouter.post('/doctors/login', rateLimit(10), validateBody(loginSchema), a
       .eq('id', credential.practiceId)
       .maybeSingle();
 
+    const practiceName = (practice as { name: string } | null)?.name ?? 'your organisation';
     const token = signDoctorSession({
       practiceId: credential.practiceId,
       doctorId: credential.doctorId,
+      // Scopes every downstream query to THIS doctor's appointments.
+      rowId: credential.rowId,
       name: credential.name,
-      practiceName: (practice as { name: string } | null)?.name ?? 'your organisation',
+      practiceName,
     });
 
     logger.info('doctor_login_succeeded', { practiceId: credential.practiceId, doctorId: credential.doctorId });
@@ -97,8 +106,9 @@ doctorsRouter.post('/doctors/login', rateLimit(10), validateBody(loginSchema), a
       token,
       doctor: {
         doctorId: credential.doctorId,
+        rowId: credential.rowId,
         name: credential.name,
-        practiceName: (practice as { name: string } | null)?.name ?? 'your organisation',
+        practiceName,
       },
     });
   } catch (e) {
@@ -119,6 +129,8 @@ doctorsRouter.get('/doctors/me', requireDoctor, async (req, res, next) => {
     res.json({
       doctor: {
         doctorId: session.doctorId,
+        // Tokens minted before rowId existed resolve it from the credential.
+        rowId: session.rowId ?? credential.rowId,
         name: session.name,
         practiceName: session.practiceName,
       },
@@ -144,6 +156,8 @@ export interface ScheduleRow {
   patient_name: string;
   patient_email: string;
   scheduled_for: string;
+  /** Booking time — ranks priority inside a shared time slot. */
+  created_at: string;
   reason: string | null;
   invite_status: string;
   /** Patient invite token — lets the doctor re-share the link in person. */
@@ -171,10 +185,22 @@ doctorsRouter.get('/doctors/appointments', requireDoctor, async (req, res, next)
     const session = req.doctor!;
     const supabase = getSupabaseAdmin();
 
+    // Only THIS doctor's appointments — never the whole practice's list.
+    // Older tokens carry no rowId, so resolve it from the credential.
+    let rowId = session.rowId;
+    if (!rowId) {
+      const credential = (await listCredentials()).find((row) => row.doctorId === session.doctorId);
+      rowId = credential?.rowId;
+    }
+    if (!rowId) throw errors.unauthorized();
+
     const { data, error } = await supabase
       .from('appointments')
       .select('*')
       .eq('practice_id', session.practiceId)
+      .eq('doctor_id', rowId)
+      // Past retention is purged by the maintenance job; skip it here too.
+      .gte('scheduled_for', appointmentRetentionCutoff())
       .order('scheduled_for', { ascending: true })
       .limit(100);
 
@@ -186,23 +212,17 @@ doctorsRouter.get('/doctors/appointments', requireDoctor, async (req, res, next)
 
     const rows = (data ?? []) as ScheduleRow[];
 
-    // Doctor names for the "with …" column come from the practice's own list.
-    const { data: doctorRows } = await supabase
-      .from('doctors')
-      .select('id, name')
-      .eq('practice_id', session.practiceId);
-    const doctorNames = new Map(
-      ((doctorRows ?? []) as { id: string; name: string }[]).map((row) => [row.id, row.name]),
-    );
+    // Booking-order number inside each shared time slot (#1, #2, …).
+    const numbered = withPriority(rows);
 
     const now = Date.now();
     // Order FIRST (pure, unit-tested), then enrich in parallel — Promise.all
     // keeps the sorted order.
-    const ordered = sortSchedule(rows, now);
+    const ordered = sortSchedule(numbered, now);
     const withReport = await Promise.all(
       ordered.map(async (row) => ({
         ...row,
-        doctorName: (row.doctor_id && doctorNames.get(row.doctor_id)) || session.name,
+        doctorName: session.name,
         upcoming: Date.parse(row.scheduled_for) >= now,
         report: await findLinkedReport(supabase, row.user_id, row.id),
       })),
@@ -224,7 +244,7 @@ doctorsRouter.get('/account/doctors', requireAuth, async (req, res, next) => {
 
     const { data, error } = await supabase
       .from('doctors')
-      .select('id, name, created_at')
+      .select('id, name, created_at, availability')
       .eq('practice_id', practice.id)
       .order('created_at', { ascending: true });
 
@@ -238,14 +258,24 @@ doctorsRouter.get('/account/doctors', requireAuth, async (req, res, next) => {
     const byRowId = new Map(credentials.map((row) => [row.rowId, row]));
 
     res.json({
-      doctors: ((data ?? []) as { id: string; name: string; created_at: string }[]).map((row) => {
+      doctors: (
+        (data ?? []) as { id: string; name: string; created_at: string; availability?: unknown }[]
+      ).map((row) => {
         const credential = byRowId.get(row.id);
+        // Column from migration 0009 — absent until it is applied.
+        let availability: Availability = {};
+        try {
+          availability = row.availability ? parseAvailability(row.availability) : {};
+        } catch {
+          availability = {};
+        }
         return {
           id: row.id,
           name: row.name,
           doctorId: credential?.doctorId ?? null,
           password: credential?.password ?? null,
           createdAt: credential?.createdAt ?? row.created_at,
+          availability,
         };
       }),
     });
@@ -318,6 +348,77 @@ doctorsRouter.post('/account/doctors', requireAuth, validateBody(nameSchema), as
     next(e);
   }
 });
+
+/**
+ * PUT /api/account/doctors/:id/availability — the doctor's working days and
+ * the time slots for each day: `{ "mon": ["09:00","10:30"], … }`.
+ *
+ * Validated by `parseAvailability` (day keys only, HH:mm slots, sorted,
+ * de-duplicated). An empty object clears the schedule (no slots offered).
+ */
+const availabilitySchema = z.object({ availability: z.unknown() });
+
+doctorsRouter.put(
+  '/account/doctors/:id/availability',
+  requireAuth,
+  validateBody(availabilitySchema),
+  async (req, res, next) => {
+    try {
+      const userId = req.user!.id;
+      const practice = await getOwnPracticeRow(userId);
+      const supabase = getSupabaseAdmin();
+      const rowId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+
+      let availability: Availability;
+      try {
+        availability = parseAvailability((req.body as { availability: unknown }).availability);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : '';
+        if (message.startsWith('invalid_slot:')) {
+          throw errors.validation(`"${message.slice('invalid_slot:'.length)}" is not a valid time slot (use HH:mm).`);
+        }
+        throw errors.validation('Availability must map days (mon–sun) to HH:mm time slots.');
+      }
+
+      const { data: row, error } = await supabase
+        .from('doctors')
+        .select('id')
+        .eq('id', rowId ?? '')
+        .eq('practice_id', practice.id)
+        .maybeSingle();
+      if (error) {
+        if (isMissingTable(error.code)) throw errors.migrationPending();
+        logger.error('doctor_lookup_failed', { userId, reason: error.message });
+        throw errors.internal();
+      }
+      if (!row) throw errors.notFound('doctor');
+
+      const { data: updated, error: updateError } = await supabase
+        .from('doctors')
+        .update({ availability })
+        .eq('id', row.id)
+        .select('id, availability')
+        .single();
+      if (updateError) {
+        // Column from migration 0009 — surface a clear message if unapplied.
+        if (updateError.code === 'PGRST204' || /availability/.test(updateError.message)) {
+          throw errors.migrationPending();
+        }
+        logger.error('doctor_availability_failed', { userId, reason: updateError.message });
+        throw errors.internal();
+      }
+
+      logger.info('doctor_availability_updated', {
+        userId,
+        doctorId: row.id,
+        days: Object.keys(availability),
+      });
+      res.json({ availability: parseAvailability(updated.availability) });
+    } catch (e) {
+      next(e);
+    }
+  },
+);
 
 doctorsRouter.delete('/account/doctors/:id', requireAuth, async (req, res, next) => {
   try {

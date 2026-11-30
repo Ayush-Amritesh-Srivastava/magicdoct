@@ -51,7 +51,12 @@ export interface Doctor {
   name: string
   created_at: string
   updated_at: string
+  /** Working days → time slots (HH:mm), migration 0009. `{}` = none yet. */
+  availability?: DoctorAvailability
 }
+
+/** One doctor's published schedule: weekday keys → `HH:mm` slots. */
+export type DoctorAvailability = Partial<Record<string, string[]>>
 
 /** Invite dispatch state for an appointment (migration 0005). */
 export type AppointmentInviteStatus = 'pending' | 'sent' | 'failed'
@@ -82,6 +87,10 @@ export interface Appointment {
   updated_at: string
   /** The linked assessment's report, once the patient has generated it (0006 + report flow). */
   report?: AppointmentReport | null
+  /** Booking-order number inside this time slot (1 = first booked). */
+  priority?: number
+  /** How many appointments share this exact time slot. */
+  slotCount?: number
 }
 
 /** A report once its linked assessment is ready (see `Appointment.report`). */

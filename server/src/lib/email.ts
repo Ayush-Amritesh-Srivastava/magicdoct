@@ -121,7 +121,7 @@ export function renderAssessmentInvite(input: InviteEmailInput): RenderedInvite 
           </p>
           <p style="margin:0 0 24px;">
             <a href="${escapeHtml(input.url)}"
-               style="display:inline-block;background:#0f766e;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600;font-size:15px;">
+               style="display:inline-block;background:#2761b4;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600;font-size:15px;">
               Start your assessment
             </a>
           </p>
@@ -131,7 +131,7 @@ export function renderAssessmentInvite(input: InviteEmailInput): RenderedInvite 
           </p>
           <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#4b5563;">
             If the button does not work, paste this link into your browser:<br />
-            <span style="word-break:break-all;color:#0f766e;">${escapeHtml(input.url)}</span>
+            <span style="word-break:break-all;color:#2761b4;">${escapeHtml(input.url)}</span>
           </p>
           <p style="margin:0;font-size:14px;line-height:1.6;color:#4b5563;">
             If you were not expecting this message, you can safely ignore it.

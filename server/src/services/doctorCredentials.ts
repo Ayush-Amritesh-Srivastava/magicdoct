@@ -265,6 +265,8 @@ function comparePassword(expected: string, provided: string): boolean {
 export interface DoctorSession {
   practiceId: string;
   doctorId: string;
+  /** `doctors.id` row — scopes the schedule to THIS doctor, not the practice. */
+  rowId?: string;
   name: string;
   practiceName: string;
   /** Unix seconds. */

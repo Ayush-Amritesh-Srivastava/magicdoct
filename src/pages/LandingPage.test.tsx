@@ -15,7 +15,15 @@ describe('LandingPage', () => {
   it('renders the brand and hero headline', () => {
     renderLanding()
     expect(screen.getAllByText(/MagicDoct/).length).toBeGreaterThan(0)
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/understand your symptoms/i)
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/book the slot/i)
+  })
+
+  it('positions the product as appointment management with prior assessment', () => {
+    renderLanding()
+    expect(screen.getAllByText(/appointment management/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/priority/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/time slots/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/prior assessment/i).length).toBeGreaterThan(0)
   })
 
   it('renders all required sections with their anchors', () => {
@@ -52,7 +60,7 @@ describe('LandingPage', () => {
 
   it('has a call to action pointing to sign-up', () => {
     renderLanding()
-    const ctas = screen.getAllByRole('link', { name: /start an assessment/i })
+    const ctas = screen.getAllByRole('link', { name: /set up your practice/i })
     expect(ctas.length).toBeGreaterThan(0)
     expect(ctas.every((a) => a.getAttribute('href') === '/signup')).toBe(true)
   })

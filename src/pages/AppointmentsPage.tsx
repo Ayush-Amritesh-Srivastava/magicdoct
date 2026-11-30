@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { z } from 'zod'
-import { CalendarDays, Check, Copy, Eye, FileText, Trash2 } from 'lucide-react'
+import { CalendarDays, Check, Copy, Eye, FileText, History, Trash2 } from 'lucide-react'
 import { getErrorMessage } from '@/lib/errors'
 import { routes } from '@/lib/routes'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { usePractice } from '@/features/practice/PracticeProvider'
 import { fetchDoctors } from '@/features/practice/practiceApi'
+import {
+  DAY_LABELS,
+  slotsForDate,
+  weekdayKey,
+  type DayKey,
+} from '@/features/doctors/doctorsApi'
 import {
   createAppointment,
   deleteAppointment,
@@ -24,6 +30,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Spinner } from '@/components/ui/spinner'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 
 /** Same surface as `Input`, so the native select matches the form. */
 const selectClassName =
@@ -36,28 +43,46 @@ const selectClassName =
  * This is account metadata, not health data: who was booked and when.
  * The assessment itself: for a booked visit it is retained for 6 hours after
  * the visit (24 hours for unbooked assessments), then removed.
+ *
+ * Either the doctor's published slot (`scheduledDate` + `slot`) or a raw
+ * datetime (`scheduledFor`) satisfies the schema — the slot path is the
+ * normal one once availability is configured.
  */
-const bookingSchema = z.object({
-  patientName: z.string().trim().min(1, 'Enter the patient name.').max(120),
-  patientEmail: z
-    .string()
-    .trim()
-    .min(1, 'Enter the patient email.')
-    .email('Enter a valid email address.')
-    .max(254),
-  scheduledFor: z
-    .string()
-    .min(1, 'Pick a date and time.')
-    .refine((v) => !Number.isNaN(Date.parse(v)), 'Pick a valid date and time.'),
-  reason: z.string().trim().max(500, 'Keep the reason to 500 characters.'),
-  /** The doctor the patient is seeing; '' means "no selection". */
-  doctorId: z.string().trim(),
-})
+const bookingSchema = z
+  .object({
+    patientName: z.string().trim().min(1, 'Enter the patient name.').max(120),
+    patientEmail: z
+      .string()
+      .trim()
+      .min(1, 'Enter the patient email.')
+      .email('Enter a valid email address.')
+      .max(254),
+    scheduledFor: z.string().optional(),
+    scheduledDate: z.string().optional(),
+    slot: z.string().optional(),
+    reason: z.string().trim().max(500, 'Keep the reason to 500 characters.'),
+    /** The doctor the patient is seeing; '' means "no selection". */
+    doctorId: z.string().trim(),
+  })
+  .refine(
+    (v) =>
+      (v.scheduledDate && v.slot) ||
+      (v.scheduledFor && !Number.isNaN(Date.parse(v.scheduledFor))),
+    { message: 'Pick a date and a time slot.', path: ['scheduledDate'] },
+  )
 
 type BookingForm = z.infer<typeof bookingSchema>
 
 function defaultValues(): BookingForm {
-  return { patientName: '', patientEmail: '', scheduledFor: '', reason: '', doctorId: '' }
+  return {
+    patientName: '',
+    patientEmail: '',
+    scheduledFor: '',
+    scheduledDate: '',
+    slot: '',
+    reason: '',
+    doctorId: '',
+  }
 }
 
 /** Visit time in the practice's own zone, falling back to the browser's. */
@@ -73,6 +98,9 @@ function formatVisit(iso: string, timeZone?: string): string {
     return date.toLocaleString()
   }
 }
+
+/** Page-load instant — refreshed by `load()`; keeps render pure. */
+const BOOT_MS = Date.now()
 
 export default function AppointmentsPage() {
   const { session, user } = useAuth()
@@ -102,8 +130,30 @@ export default function AppointmentsPage() {
   const [cancelError, setCancelError] = useState<string | null>(null)
   /** 'soonest' = nearest visit first (default); 'latest' = most recently booked first. */
   const [order, setOrder] = useState<'soonest' | 'latest'>('soonest')
+  /** Past visits stay hidden until asked for (data is kept, just folded away). */
+  const [showPast, setShowPast] = useState(false)
+  /**
+   * "Now" for the upcoming/past split — captured at import and refreshed
+   * inside `load()` (async, outside render) so the render path stays pure.
+   */
+  const [now, setNow] = useState(BOOT_MS)
 
   const timeZone = practice?.timezone
+
+  const selectedDoctor = useMemo(
+    () => doctors.find((d) => d.id === values.doctorId) ?? null,
+    [doctors, values.doctorId],
+  )
+  /**
+   * Slot mode when the selected doctor has published availability — the
+   * form then collects date + day + time slot instead of a raw datetime.
+   */
+  const usesSlots = Boolean(selectedDoctor?.availability && Object.keys(selectedDoctor.availability).length)
+  const daySlots = values.scheduledDate ? slotsForDate(selectedDoctor?.availability, values.scheduledDate) : null
+  const dayKey: DayKey | null = values.scheduledDate ? weekdayKey(values.scheduledDate) : null
+  const dayLabel = dayKey ? DAY_LABELS[dayKey] : null
+  /** Earliest selectable date — derived from the captured `now`. */
+  const todayIso = new Date(now).toISOString().slice(0, 10)
 
   const load = useCallback(async () => {
     if (!token) return
@@ -111,6 +161,7 @@ export default function AppointmentsPage() {
     setLoadError(null)
     try {
       const res = await listAppointments(token)
+      setNow(Date.now())
       setAppointments(res.appointments)
     } catch (e) {
       setLoadError(getErrorMessage(e))
@@ -174,13 +225,16 @@ export default function AppointmentsPage() {
       const input: AppointmentInput = {
         patientName: parsed.data.patientName,
         patientEmail: parsed.data.patientEmail,
-        scheduledFor: new Date(parsed.data.scheduledFor).toISOString(),
+        // Slot path when the doctor has availability, raw instant otherwise.
+        ...(parsed.data.scheduledDate && parsed.data.slot
+          ? { scheduledDate: parsed.data.scheduledDate, slot: parsed.data.slot }
+          : { scheduledFor: new Date(parsed.data.scheduledFor!).toISOString() }),
         ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
         ...(parsed.data.doctorId ? { doctorId: parsed.data.doctorId } : {}),
       }
       const booked = await createAppointment(input, token)
       setAppointments((prev) => [booked.appointment, ...prev])
-      setValues(defaultValues())
+      setValues((prev) => ({ ...defaultValues(), doctorId: prev.doctorId }))
       setSubmitSuccess(`Appointment booked for ${booked.appointment.patient_name}.`)
     } catch (e) {
       setSubmitError(getErrorMessage(e))
@@ -222,13 +276,25 @@ export default function AppointmentsPage() {
     }
   }
 
-  const sorted = useMemo(() => {
-    const rows = [...appointments]
-    // Default reads the way the doctor's schedule does: nearest visit first.
-    return order === 'soonest'
-      ? rows.sort((a, b) => a.scheduled_for.localeCompare(b.scheduled_for))
-      : rows.sort((a, b) => b.scheduled_for.localeCompare(a.scheduled_for))
-  }, [appointments, order])
+  /** All visits split by time — past ones fold away behind a toggle. */
+  const { upcoming, past } = useMemo(() => {
+    const ahead: Appointment[] = []
+    const behind: Appointment[] = []
+    for (const a of appointments) {
+      ;(Date.parse(a.scheduled_for) >= now ? ahead : behind).push(a)
+    }
+    const byOrder = (x: Appointment, y: Appointment) =>
+      order === 'soonest'
+        ? x.scheduled_for.localeCompare(y.scheduled_for)
+        : y.scheduled_for.localeCompare(x.scheduled_for)
+    ahead.sort(byOrder)
+    // Past ones always read most-recent-first, whichever way the toggle points.
+    behind.sort((x, y) => y.scheduled_for.localeCompare(x.scheduled_for))
+    return { upcoming: ahead, past: behind }
+  }, [appointments, order, now])
+
+  /** The rows actually on screen: upcoming, plus past only when unfolded. */
+  const sorted = showPast ? [...upcoming, ...past] : upcoming
 
   /** Two-step confirm: first click arms the row, the second cancels it. */
   async function onCancel(appointment: Appointment) {
@@ -329,21 +395,88 @@ export default function AppointmentsPage() {
 
             <Field
               id="scheduledFor"
-              label="Date and time"
-              error={fieldErrors.scheduledFor}
-              hint={timeZone ? `Shown in ${timeZone}.` : undefined}
+              label={usesSlots ? 'Visit date' : 'Date and time'}
+              error={fieldErrors.scheduledDate ?? fieldErrors.scheduledFor}
+              hint={
+                usesSlots
+                  ? dayLabel
+                    ? `A ${dayLabel} — pick one of the doctor's time slots below.`
+                    : 'Pick a date to see the time slots for that day.'
+                  : timeZone
+                    ? `Shown in ${timeZone}.`
+                    : undefined
+              }
               className="sm:col-span-2"
             >
-              <Input
-                id="scheduledFor"
-                name="scheduledFor"
-                type="datetime-local"
-                value={values.scheduledFor}
-                onChange={(e) => set('scheduledFor', e.target.value)}
-                aria-invalid={Boolean(fieldErrors.scheduledFor)}
-                aria-describedby={fieldErrors.scheduledFor ? 'scheduledFor-error' : undefined}
-              />
+              {usesSlots ? (
+                <Input
+                  id="scheduledDate"
+                  name="scheduledDate"
+                  type="date"
+                  value={values.scheduledDate}
+                  min={todayIso}
+                  onChange={(e) => {
+                    set('scheduledDate', e.target.value)
+                    // The old slot may not exist on the new day.
+                    set('slot', '')
+                  }}
+                  aria-invalid={Boolean(fieldErrors.scheduledDate)}
+                  aria-describedby={fieldErrors.scheduledDate ? 'scheduledDate-error' : undefined}
+                />
+              ) : (
+                <Input
+                  id="scheduledFor"
+                  name="scheduledFor"
+                  type="datetime-local"
+                  value={values.scheduledFor}
+                  onChange={(e) => set('scheduledFor', e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.scheduledFor)}
+                  aria-describedby={fieldErrors.scheduledFor ? 'scheduledFor-error' : undefined}
+                />
+              )}
             </Field>
+
+            {/* Time slots for the chosen date — the doctor's published
+                availability for that weekday (HH:mm buttons, no free text). */}
+            {usesSlots && values.scheduledDate && (
+              <Field
+                id="slot"
+                label="Time slot"
+                error={fieldErrors.slot}
+                required={false}
+                hint="Appointments in a slot are seen in booking order — priority #1 first."
+                className="sm:col-span-2"
+              >
+                {daySlots === null ? (
+                  <p className="text-sm text-muted-foreground">
+                    {selectedDoctor?.name ?? 'This doctor'} does not see patients on {dayLabel ?? 'that day'}.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Time slots">
+                    {daySlots.map((s) => {
+                      const active = values.slot === s
+                      return (
+                        <button
+                          key={s}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => set('slot', s)}
+                          className={
+                            'rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ' +
+                            (active
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-input bg-card text-foreground hover:bg-muted/60')
+                          }
+                        >
+                          {s}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </Field>
+            )}
 
             {/* Doctor selector — only when the organisation has doctors
                 (an un-migrated deployment has none and books without one). */}
@@ -426,7 +559,9 @@ export default function AppointmentsPage() {
       ) : sorted.length === 0 ? (
         <Card>
           <CardContent className="py-10 text-center text-sm text-muted-foreground">
-            No appointments yet. Book one above and its invite link appears here.
+            {past.length > 0
+              ? 'No upcoming appointments. Past ones are folded away — use “Show past” above.'
+              : 'No appointments yet. Book one above and its invite link appears here.'}
           </CardContent>
         </Card>
       ) : (
@@ -440,12 +575,20 @@ export default function AppointmentsPage() {
 
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-muted-foreground">
-              {sorted.length} appointment{sorted.length === 1 ? '' : 's'}
+              {upcoming.length} upcoming{past.length > 0 ? ` · ${past.length} past` : ''}
             </p>
-            <Button variant="outline" size="sm" onClick={() => setOrder(order === 'soonest' ? 'latest' : 'soonest')}>
-              <CalendarDays className="size-4" aria-hidden="true" />
-              {order === 'soonest' ? 'Soonest first' : 'Latest booked first'}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={() => setOrder(order === 'soonest' ? 'latest' : 'soonest')}>
+                <CalendarDays className="size-4" aria-hidden="true" />
+                {order === 'soonest' ? 'Soonest first' : 'Latest booked first'}
+              </Button>
+              {past.length > 0 && (
+                <Button variant="outline" size="sm" onClick={() => setShowPast(!showPast)} aria-expanded={showPast}>
+                  <History className="size-4" aria-hidden="true" />
+                  {showPast ? 'Hide past' : `Show past (${past.length})`}
+                </Button>
+              )}
+            </div>
           </div>
 
           <ul className="space-y-4">
@@ -455,7 +598,14 @@ export default function AppointmentsPage() {
                 <CardContent className="pt-6">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <p className="font-medium">{a.patient_name}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium">{a.patient_name}</p>
+                        {Boolean(a.slotCount && a.slotCount > 1) && (
+                          <Badge variant="muted" title={`Appointment #${a.priority} of ${a.slotCount} booked for this time slot`}>
+                            #{a.priority} of {a.slotCount}
+                          </Badge>
+                        )}
+                      </div>
                       <p className="text-sm text-muted-foreground">{a.patient_email}</p>
                       <p className="mt-1 text-sm">{formatVisit(a.scheduled_for, timeZone)}</p>
                       {doctorLabel(a) && (

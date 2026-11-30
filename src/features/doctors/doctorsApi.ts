@@ -15,6 +15,9 @@
  */
 import { apiFetch, ApiError } from '@/lib/api'
 import { getSupabase } from '@/lib/supabase'
+import type { DoctorAvailability } from '@/lib/database.types'
+
+export type { DoctorAvailability }
 
 export interface AccountDoctor {
   /** `doctors.id` row id. */
@@ -24,6 +27,8 @@ export interface AccountDoctor {
   doctorId: string | null
   password: string | null
   createdAt: string
+  /** Working days → time slots (HH:mm). `{}` until published. */
+  availability: DoctorAvailability
 }
 
 export interface DoctorAppointment {
@@ -37,6 +42,10 @@ export interface DoctorAppointment {
   invite_token?: string | null
   doctorName: string
   upcoming: boolean
+  /** Booking-order number inside this time slot (1 = first booked). */
+  priority?: number
+  /** How many appointments share this exact time slot. */
+  slotCount?: number
   report: { conversationId: string; createdAt: string; expiresAt: string } | null
 }
 
@@ -71,11 +80,74 @@ export async function deleteAccountDoctor(id: string): Promise<void> {
   })
 }
 
+/**
+ * Save a doctor's working days and per-day time slots
+ * (`{ mon: ['09:00','10:30'], … }`). An empty object clears the schedule.
+ */
+export async function updateDoctorAvailability(
+  id: string,
+  availability: DoctorAvailability,
+): Promise<DoctorAvailability> {
+  const res = await apiFetch<{ availability: DoctorAvailability }>(
+    `/api/account/doctors/${id}/availability`,
+    {
+      method: 'PUT',
+      body: { availability },
+      token: await requireUserToken(),
+    },
+  )
+  return res.availability
+}
+
+/* ---- Shared schedule helpers (mirror the server) ------------------------ */
+
+export const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
+export type DayKey = (typeof DAY_KEYS)[number]
+
+export const DAY_LABELS: Record<DayKey, string> = {
+  mon: 'Mon',
+  tue: 'Tue',
+  wed: 'Wed',
+  thu: 'Thu',
+  fri: 'Fri',
+  sat: 'Sat',
+  sun: 'Sun',
+}
+
+/** 24h wall-clock slot, `HH:mm`. */
+export const SLOT_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
+export function isValidSlot(value: string): boolean {
+  return SLOT_RE.test(value)
+}
+
+/** Weekday of a `YYYY-MM-DD` calendar date — the date alone decides it. */
+export function weekdayKey(dateStr: string): DayKey | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr)
+  if (!m) return null
+  const date = new Date(`${dateStr}T00:00:00Z`)
+  if (Number.isNaN(date.getTime())) return null
+  return DAY_KEYS[(date.getUTCDay() + 6) % 7]
+}
+
+/** The slots the doctor works on the weekday of `dateStr`, or null. */
+export function slotsForDate(
+  availability: DoctorAvailability | undefined,
+  dateStr: string,
+): string[] | null {
+  const day = weekdayKey(dateStr)
+  if (!day || !availability) return null
+  const slots = availability[day]
+  return slots && slots.length ? [...slots] : null
+}
+
 /* ---- Doctor session (no Supabase Auth) --------------------------------- */
 
 export interface DoctorSession {
   token: string
   doctorId: string
+  /** `doctors.id` row — scopes the schedule to this doctor. */
+  rowId?: string
   name: string
   practiceName: string
 }

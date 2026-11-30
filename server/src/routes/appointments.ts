@@ -10,6 +10,16 @@ import { logger } from '../lib/logger.js';
 import { config } from '../config.js';
 import { isSmtpConfigured, renderAssessmentInvite } from '../lib/email.js';
 import { isMissingColumn, isMissingTable } from './account.js';
+import {
+  appointmentRetentionCutoff,
+  isValidSlot,
+  parseAvailability,
+  slotsForDate,
+  weekdayKey,
+  withPriority,
+  zonedInstant,
+  type Availability,
+} from '../lib/schedule.js';
 
 export const appointmentsRouter = Router();
 
@@ -50,20 +60,41 @@ export interface AppointmentReport {
 /**
  * Body for booking an appointment. Length caps mirror the 0005 CHECK
  * constraints so bad input fails here as a friendly 400, not a 500.
+ *
+ * Preferred shape: `scheduledDate` (YYYY-MM-DD) + `slot` (HH:mm) — the
+ * server turns that pair into an instant in the practice's timezone and
+ * validates it against the doctor's published availability. A raw ISO
+ * `scheduledFor` is still accepted for callers that already know the
+ * instant (and for pre-availability setups).
  */
-export const createAppointmentSchema = z.object({
-  patientName: z.string().trim().min(1).max(120),
-  patientEmail: z.string().trim().toLowerCase().email().max(254),
-  /** ISO-8601 with offset — the client sends `Date#toISOString()`. */
-  scheduledFor: z.iso.datetime(),
-  reason: z.string().trim().max(500).optional(),
-  /**
-   * The doctor this visit is with. Optional: bookings against a practice
-   * whose migration 0007 has not been applied still work, and the invite
-   * email falls back to `practices.doctor_name` when it is absent.
-   */
-  doctorId: z.string().uuid().optional(),
-});
+export const createAppointmentSchema = z
+  .object({
+    patientName: z.string().trim().min(1).max(120),
+    patientEmail: z.string().trim().toLowerCase().email().max(254),
+    /** ISO-8601 with offset — the client sends `Date#toISOString()`. */
+    scheduledFor: z.iso.datetime().optional(),
+    /** Calendar date the visit happens on, `YYYY-MM-DD`. */
+    scheduledDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a YYYY-MM-DD date.')
+      .optional(),
+    /** Time slot on that date, `HH:mm`, from the doctor's availability. */
+    slot: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a HH:mm time slot.')
+      .optional(),
+    reason: z.string().trim().max(500).optional(),
+    /**
+     * The doctor this visit is with. Optional: bookings against a practice
+     * whose migration 0007 has not been applied still work, and the invite
+     * email falls back to `practices.doctor_name` when it is absent.
+     */
+    doctorId: z.string().uuid().optional(),
+  })
+  .refine((v) => v.scheduledFor || (v.scheduledDate && v.slot), {
+    message: 'Choose a date and a time slot for this appointment.',
+    path: ['scheduledDate'],
+  });
 
 export type CreateAppointmentInput = z.infer<typeof createAppointmentSchema>;
 
@@ -160,9 +191,10 @@ appointmentsRouter.post(
       const supabase = getSupabaseAdmin();
 
       // A booking only makes sense against an existing practice account.
+      // Timezone is needed to turn date + slot into a real instant.
       const { data: practice, error: practiceError } = await supabase
         .from('practices')
-        .select('id')
+        .select('id, timezone')
         .eq('user_id', userId)
         .maybeSingle();
       if (practiceError) {
@@ -172,13 +204,15 @@ appointmentsRouter.post(
       if (!practice) {
         throw errors.validation('Create your practice account before booking an appointment.');
       }
+      const timezone = (practice as { timezone?: string | null }).timezone || 'UTC';
 
       // The doctor must belong to this owner's practice — never trust the
       // id from the body without checking it.
+      let availability: Availability | null = null;
       if (input.doctorId) {
         const { data: doctor, error: doctorError } = await supabase
           .from('doctors')
-          .select('id')
+          .select('id, availability')
           .eq('user_id', userId)
           .eq('practice_id', practice.id)
           .eq('id', input.doctorId)
@@ -188,13 +222,52 @@ appointmentsRouter.post(
           if (isMissingTable(doctorError.code)) {
             // Migration 0007 not applied — book without a doctor selection.
             logger.info('doctors_table_missing', { userId });
+          } else if (isMissingColumn(doctorError.code)) {
+            // Availability column (0009) not applied yet — book the instant only.
+            logger.info('doctor_availability_column_missing', { userId });
           } else {
             logger.error('doctor_lookup_failed', { userId, reason: doctorError.message });
             throw errors.internal();
           }
         } else if (!doctor) {
           throw errors.validation('Choose one of your doctors for this appointment.');
+        } else if ((doctor as { availability?: unknown }).availability) {
+          try {
+            availability = parseAvailability((doctor as { availability?: unknown }).availability);
+          } catch {
+            availability = null;
+          }
         }
+      }
+
+      // Resolve the wall-clock pair to the exact instant to store.
+      let scheduledFor = input.scheduledFor;
+      if (input.scheduledDate && input.slot) {
+        const day = weekdayKey(input.scheduledDate);
+        if (!day) throw errors.validation('Choose a valid calendar date.');
+        if (!isValidSlot(input.slot)) throw errors.validation('Choose a valid time slot (HH:mm).');
+
+        // Only offer slots the doctor actually works that weekday. A doctor
+        // with no published availability (or a pre-0009 setup) books freely.
+        if (availability) {
+          const slots = slotsForDate(availability, input.scheduledDate);
+          if (!slots || !slots.includes(input.slot)) {
+            throw errors.validation(
+              slots
+                ? `That doctor does not see patients at ${input.slot} on this day.`
+                : `That doctor does not see patients on this day.`,
+            );
+          }
+        }
+
+        try {
+          scheduledFor = zonedInstant(input.scheduledDate, input.slot, timezone);
+        } catch {
+          throw errors.validation('Could not resolve that date and time in the practice timezone.');
+        }
+      }
+      if (!scheduledFor) {
+        throw errors.validation('Choose a date and a time slot for this appointment.');
       }
 
       let { data, error } = await supabase
@@ -205,7 +278,7 @@ appointmentsRouter.post(
           doctor_id: input.doctorId ?? null,
           patient_name: input.patientName,
           patient_email: input.patientEmail,
-          scheduled_for: input.scheduledFor,
+          scheduled_for: scheduledFor,
           reason: input.reason || null,
           invite_token: newInviteToken(),
         })
@@ -223,7 +296,7 @@ appointmentsRouter.post(
             user_id: userId,
             patient_name: input.patientName,
             patient_email: input.patientEmail,
-            scheduled_for: input.scheduledFor,
+            scheduled_for: scheduledFor,
             reason: input.reason || null,
             invite_token: newInviteToken(),
           })
@@ -306,6 +379,8 @@ appointmentsRouter.get('/appointments', requireAuth, async (req, res, next) => {
       .from('appointments')
       .select('*')
       .eq('user_id', userId)
+      // Older than a month → the maintenance job purges them; skip here too.
+      .gte('scheduled_for', appointmentRetentionCutoff())
       .order('scheduled_for', { ascending: false })
       .limit(100);
 
@@ -315,11 +390,13 @@ appointmentsRouter.get('/appointments', requireAuth, async (req, res, next) => {
     }
 
     const appointments = (data ?? []) as AppointmentRow[];
+    // Booking-order number within each shared time slot (#1, #2, …).
+    const numbered = withPriority(appointments);
     // Attach the linked assessment's report (once generated) so the booking
     // page can deep-link straight to it instead of the doctor hunting through
     // the dashboard. Null while the patient is still assessing.
     const withReport = await Promise.all(
-      appointments.map(async (appointment) => ({
+      numbered.map(async (appointment) => ({
         ...appointment,
         report: await findLinkedReport(supabase, userId, appointment.id),
       })),

@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { AlertTriangle, Check, ClipboardCopy, Download, Plus, Stethoscope, Trash2 } from 'lucide-react'
+import { AlertTriangle, CalendarClock, Check, ClipboardCopy, Download, Plus, Stethoscope, Trash2, X } from 'lucide-react'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { usePractice } from '@/features/practice/PracticeProvider'
 import {
   createAccountDoctor,
   deleteAccountDoctor,
   fetchAccountDoctors,
+  updateDoctorAvailability,
+  DAY_KEYS,
+  DAY_LABELS,
+  isValidSlot,
   type AccountDoctor,
+  type DoctorAvailability,
+  type DayKey,
 } from '@/features/doctors/doctorsApi'
 import { getSupabase } from '@/lib/supabase'
 import { apiFetch, ApiError } from '@/lib/api'
@@ -44,6 +50,8 @@ function DoctorsCard() {
   const [removingId, setRemovingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  /** The doctor whose availability editor is open (one at a time). */
+  const [editingId, setEditingId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -200,16 +208,29 @@ function DoctorsCard() {
                   <li key={d.id} className="rounded-lg border bg-muted/40 px-3 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium">{d.name}</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => void onRemove(d)}
-                        aria-label={`Remove ${d.name}`}
-                      >
-                        <Trash2 className="size-4" aria-hidden="true" />
-                        {removingId === d.id ? 'Confirm remove?' : 'Remove'}
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setEditingId(editingId === d.id ? null : d.id)}
+                          aria-expanded={editingId === d.id}
+                          aria-label={`Working days and time slots for ${d.name}`}
+                        >
+                          <CalendarClock className="size-4" aria-hidden="true" />
+                          Availability
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void onRemove(d)}
+                          aria-label={`Remove ${d.name}`}
+                        >
+                          <Trash2 className="size-4" aria-hidden="true" />
+                          {removingId === d.id ? 'Confirm remove?' : 'Remove'}
+                        </Button>
+                      </div>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
                       <span className="text-muted-foreground">ID</span>
@@ -245,6 +266,18 @@ function DoctorsCard() {
                         Copy
                       </Button>
                     </div>
+
+                    {editingId === d.id && (
+                      <AvailabilityEditor
+                        doctor={d}
+                        onClose={() => setEditingId(null)}
+                        onSaved={(availability) =>
+                          setDoctors((prev) =>
+                            (prev ?? []).map((row) => (row.id === d.id ? { ...row, availability } : row)),
+                          )
+                        }
+                      />
+                    )}
                   </li>
                 ))}
               </ul>
@@ -286,6 +319,210 @@ function DoctorsCard() {
         )}
       </CardContent>
     </Card>
+  )
+}
+
+/**
+ * Per-doctor schedule editor: toggle working DAYS, then add TIME SLOTS
+ * (HH:mm) to each selected day. Saving sends the whole availability object
+ * to `PUT /api/account/doctors/:id/availability`; the booking form then
+ * only offers these slots for that weekday.
+ *
+ * Hand-rolled controls (pill buttons + native time input) — the UI kit has
+ * no checkbox/select primitives.
+ */
+function AvailabilityEditor({
+  doctor,
+  onClose,
+  onSaved,
+}: {
+  doctor: AccountDoctor
+  onClose: () => void
+  onSaved: (availability: DoctorAvailability) => void
+}) {
+  const [draft, setDraft] = useState<DoctorAvailability>(() => ({ ...doctor.availability }))
+  const [pendingSlot, setPendingSlot] = useState<Partial<Record<DayKey, string>>>({})
+  const [slotError, setSlotError] = useState<Partial<Record<DayKey, string>>>({})
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+
+  const activeDays = DAY_KEYS.filter((day) => (draft[day]?.length ?? 0) > 0)
+
+  function toggleDay(day: DayKey) {
+    setSaved(false)
+    setSaveError(null)
+    setDraft((prev) => {
+      const next = { ...prev }
+      if (next[day]?.length) delete next[day]
+      else next[day] = []
+      return next
+    })
+  }
+
+  function addSlot(day: DayKey) {
+    const raw = (pendingSlot[day] ?? '').trim()
+    setSaved(false)
+    setSaveError(null)
+    if (!raw) return
+    if (!isValidSlot(raw)) {
+      setSlotError((prev) => ({ ...prev, [day]: 'Use HH:mm, e.g. 09:30' }))
+      return
+    }
+    setSlotError((prev) => ({ ...prev, [day]: undefined }))
+    setDraft((prev) => {
+      const existing = prev[day] ?? []
+      if (existing.includes(raw)) return prev
+      return { ...prev, [day]: [...existing, raw].sort() }
+    })
+    setPendingSlot((prev) => ({ ...prev, [day]: '' }))
+  }
+
+  function removeSlot(day: DayKey, slot: string) {
+    setSaved(false)
+    setSaveError(null)
+    setDraft((prev) => {
+      const next = { ...prev }
+      const rest = (prev[day] ?? []).filter((s) => s !== slot)
+      if (rest.length) next[day] = rest
+      else delete next[day]
+      return next
+    })
+  }
+
+  async function onSave() {
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const availability = await updateDoctorAvailability(doctor.id, draft)
+      onSaved(availability)
+      setSaved(true)
+    } catch (e) {
+      setSaveError(getErrorMessage(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="mt-3 rounded-md border bg-background p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium">Working days &amp; time slots</p>
+        <Button type="button" variant="ghost" size="sm" onClick={onClose} aria-label="Close availability editor">
+          <X className="size-4" aria-hidden="true" />
+          Close
+        </Button>
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Patients can only book the days and time slots published here — appointments in one slot are
+        seen in booking order (priority #1 first).
+      </p>
+
+      {/* Day pills — a day with slots is "working". */}
+      <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Working days">
+        {DAY_KEYS.map((day) => {
+          const on = (draft[day]?.length ?? 0) > 0
+          return (
+            <button
+              key={day}
+              type="button"
+              onClick={() => toggleDay(day)}
+              aria-pressed={on}
+              className={
+                'rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ' +
+                (on
+                  ? 'border-primary bg-primary text-primary-foreground'
+                  : 'border-input bg-card text-muted-foreground hover:text-foreground')
+              }
+            >
+              {DAY_LABELS[day]}
+            </button>
+          )
+        })}
+      </div>
+
+      {activeDays.length === 0 ? (
+        <p className="mt-3 text-sm text-muted-foreground">
+          No days selected — this doctor has no bookable slots yet.
+        </p>
+      ) : (
+        <div className="mt-3 flex flex-col gap-3">
+          {activeDays.map((day) => (
+            <div key={day} className="rounded-md border bg-muted/40 p-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                {DAY_LABELS[day]}
+              </p>
+
+              {(draft[day]?.length ?? 0) === 0 ? (
+                <p className="mt-1 text-sm text-muted-foreground">No slots yet — add one below.</p>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {draft[day]!.map((slot) => (
+                    <span
+                      key={slot}
+                      className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-1 text-sm"
+                    >
+                      {slot}
+                      <button
+                        type="button"
+                        onClick={() => removeSlot(day, slot)}
+                        aria-label={`Remove ${slot} on ${DAY_LABELS[day]}`}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Input
+                  type="time"
+                  value={pendingSlot[day] ?? ''}
+                  onChange={(e) => {
+                    setPendingSlot((prev) => ({ ...prev, [day]: e.target.value }))
+                    setSlotError((prev) => ({ ...prev, [day]: undefined }))
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      addSlot(day)
+                    }
+                  }}
+                  aria-label={`New time slot on ${DAY_LABELS[day]}`}
+                  aria-invalid={Boolean(slotError[day])}
+                  className="h-9 w-36"
+                />
+                <Button type="button" variant="outline" size="sm" onClick={() => addSlot(day)}>
+                  <Plus className="size-4" aria-hidden="true" />
+                  Add slot
+                </Button>
+                {slotError[day] && <span className="text-xs text-destructive">{slotError[day]}</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {saveError && (
+        <Alert variant="destructive" live className="mt-3">
+          <AlertDescription>{saveError}</AlertDescription>
+        </Alert>
+      )}
+
+      <div className="mt-3 flex items-center gap-2">
+        <Button type="button" size="sm" onClick={() => void onSave()} loading={saving}>
+          Save availability
+        </Button>
+        {saved && (
+          <span className="inline-flex items-center gap-1 text-sm text-primary">
+            <Check className="size-4" aria-hidden="true" />
+            Saved
+          </span>
+        )}
+      </div>
+    </div>
   )
 }
 

@@ -14,8 +14,15 @@ import type { Appointment } from '@/lib/database.types'
 export interface AppointmentInput {
   patientName: string
   patientEmail: string
-  /** ISO-8601 — `Date#toISOString()`. */
-  scheduledFor: string
+  /**
+   * Preferred: calendar date (`YYYY-MM-DD`) + time slot (`HH:mm`) from the
+   * doctor's published availability — the server resolves the instant in
+   * the practice's timezone.
+   */
+  scheduledDate?: string
+  slot?: string
+  /** ISO-8601 — `Date#toISOString()`. Used when no date+slot pair is sent. */
+  scheduledFor?: string
   reason?: string
   /** The doctor this visit is with (a row from `doctors`). */
   doctorId?: string

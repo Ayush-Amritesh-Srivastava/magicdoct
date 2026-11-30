@@ -3,13 +3,12 @@ import {
   Activity,
   ArrowRight,
   Brain,
+  CalendarClock,
   Clock,
-  Download,
   FileText,
   HeartPulse,
   Lock,
   MessageSquareText,
-  Mic,
   ShieldCheck,
   Stethoscope,
   TimerReset,
@@ -66,20 +65,21 @@ function Hero() {
       <div className="relative mx-auto grid max-w-6xl gap-12 px-4 py-16 sm:px-6 sm:py-24 lg:grid-cols-2 lg:items-center">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-            Structured symptom assessment
+            Appointment management with prior assessment
           </p>
           <h1 className="mt-3 text-4xl font-bold tracking-tight text-foreground sm:text-5xl">
-            Understand your symptoms, <span className="text-primary">one clear step at a time.</span>
+            Book the slot. <span className="text-primary">Arrive already assessed.</span>
           </h1>
           <p className="mt-5 max-w-xl text-lg text-muted-foreground">
-            Describe what you&apos;re feeling in your own words. MagicDoct asks focused follow-up questions, organizes your
-            information, and gives you a structured report you can share with a doctor — in plain language, with honest
-            uncertainty.
+            MagicDoct is an appointment management system for practices: each doctor publishes their
+            working days and time slots, patients book a date and slot and get a priority number in
+            that slot, and every booking includes a structured prior assessment the doctor reads
+            before the visit.
           </p>
 
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
             <Link to={routes.signUp} className={buttonVariants({ size: 'lg' })}>
-              Start an assessment <ArrowRight className="ml-1 size-4" aria-hidden="true" />
+              Set up your practice <ArrowRight className="ml-1 size-4" aria-hidden="true" />
             </Link>
             <a href="#how-it-works" className={buttonVariants({ variant: 'outline', size: 'lg' })}>
               See how it works
@@ -88,16 +88,16 @@ function Hero() {
 
           <ul className="mt-7 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
             <li className="flex items-center gap-2">
-              <Lock className="size-4 shrink-0 text-primary" aria-hidden="true" />
-              Private by design
+              <Clock className="size-4 shrink-0 text-primary" aria-hidden="true" />
+              Days &amp; time slots per doctor
+            </li>
+            <li className="flex items-center gap-2">
+              <FileText className="size-4 shrink-0 text-primary" aria-hidden="true" />
+              Prior assessment with every booking
             </li>
             <li className="flex items-center gap-2">
               <TimerReset className="size-4 shrink-0 text-primary" aria-hidden="true" />
               Data auto-expires
-            </li>
-            <li className="flex items-center gap-2">
-              <Download className="size-4 shrink-0 text-primary" aria-hidden="true" />
-              PDF report included
             </li>
           </ul>
 
@@ -106,7 +106,7 @@ function Hero() {
           </p>
         </div>
 
-        {/* Illustrative chat preview (static, clearly decorative) */}
+        {/* Illustrative booking preview (static, clearly decorative) */}
         <div aria-hidden="true" className="hidden lg:block">
           <Card className="mx-auto max-w-md">
             <CardHeader className="pb-3">
@@ -115,24 +115,47 @@ function Hero() {
                   <Stethoscope className="size-4" />
                 </span>
                 <div>
-                  <CardTitle className="text-base">Health assessment</CardTitle>
-                  <CardDescription>Example conversation</CardDescription>
+                  <CardTitle className="text-base">Book an appointment</CardTitle>
+                  <CardDescription>Example — Dr. Sharma, Tuesday</CardDescription>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="max-w-[85%] rounded-lg rounded-bl-sm bg-muted px-4 py-2 text-sm">
-                I&apos;ve had a dull headache since this morning.
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map((d) => (
+                  <span
+                    key={d}
+                    className={
+                      d === 'Tue'
+                        ? 'rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground'
+                        : 'rounded-md border bg-background px-2 py-1 text-muted-foreground'
+                    }
+                  >
+                    {d}
+                  </span>
+                ))}
               </div>
-              <div className="ml-auto max-w-[85%] rounded-lg rounded-br-sm bg-primary px-4 py-2 text-sm text-primary-foreground">
-                Thank you. Is the headache on one side or both, and have you had any nausea or light sensitivity?
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {['09:00', '09:30', '10:00', '10:30'].map((s) => (
+                  <span
+                    key={s}
+                    className={
+                      s === '09:30'
+                        ? 'rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground'
+                        : 'rounded-md border bg-background px-2 py-1 text-muted-foreground'
+                    }
+                  >
+                    {s}
+                  </span>
+                ))}
               </div>
-              <div className="max-w-[85%] rounded-lg rounded-bl-sm bg-muted px-4 py-2 text-sm">
-                Mostly on the right side. A little sensitive to bright light.
+              <div className="rounded-lg border bg-muted/60 px-3 py-2 text-sm">
+                <span className="font-medium">Priority #2 of 3</span>
+                <span className="text-muted-foreground"> — 09:30 slot, booked after 2 patients</span>
               </div>
-              <div className="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="inline-flex size-2 animate-pulse rounded-full bg-primary" />
-                MagicDoct is asking one focused question at a time…
+                Prior assessment attached — the doctor reads it before you arrive…
               </div>
             </CardContent>
           </Card>
@@ -149,19 +172,19 @@ function Hero() {
 function About() {
   const points = [
     {
-      icon: <MessageSquareText className="size-5" aria-hidden="true" />,
-      title: 'Start in your own words',
-      body: 'No forms to fill in first. Describe the problem however makes sense to you — even if you are not sure how to describe it.',
+      icon: <CalendarClock className="size-5" aria-hidden="true" />,
+      title: 'Your schedule, your slots',
+      body: 'Each doctor picks the days they work and the time slots for each day. Patients can only book what you have published — no more double-booked mornings.',
     },
     {
-      icon: <Brain className="size-5" aria-hidden="true" />,
-      title: 'Adaptive, not a checklist',
-      body: 'MagicDoct asks the most useful missing question next, based on what you have already said — not the same fixed list for everyone.',
+      icon: <MessageSquareText className="size-5" aria-hidden="true" />,
+      title: 'Prior assessment with every booking',
+      body: 'The invite link starts a structured assessment before the visit. The patient describes the problem in their own words and answers focused follow-up questions.',
     },
     {
       icon: <FileText className="size-5" aria-hidden="true" />,
-      title: 'A report you can act on',
-      body: 'You get a structured summary of what you reported, possible explanations with appropriate uncertainty, safety notes, and suggested next steps.',
+      title: 'A report ready when they arrive',
+      body: 'You get a structured summary — symptoms, timeline, possible explanations with honest uncertainty, safety notes, and suggested next steps — to read before the appointment.',
     },
   ]
 
@@ -169,7 +192,7 @@ function About() {
     <Section
       id="about"
       title="What MagicDoct is"
-      lead="MagicDoct helps you organize symptom information and understand possible explanations. It does not replace a qualified healthcare professional."
+      lead="An appointment management system with a prior assessment built into every booking. It organizes information for a better visit — it does not replace a qualified healthcare professional."
     >
       <div className="grid gap-6 sm:grid-cols-3">
         {points.map((p) => (
@@ -194,13 +217,13 @@ function About() {
 
 function HowItWorks() {
   const steps = [
-    { n: 1, title: 'Describe your concern', body: 'Tell MagicDoct what is bothering you, when it started, and anything else that seems relevant.' },
-    { n: 2, title: 'Answer focused questions', body: 'MagicDoct asks one clear follow-up question at a time, chosen from your answers so far.' },
-    { n: 3, title: 'Review your report', body: 'When enough information is gathered, you receive a structured report with safety guidance and next steps.' },
-    { n: 4, title: 'Share with a professional', body: 'Download the report as a PDF to bring to a doctor or nurse — it is designed to speed up that conversation.' },
+    { n: 1, title: 'Doctors publish days & slots', body: 'In settings, each doctor selects the days they work and adds the time slots for each day — 09:00, 09:30, and so on.' },
+    { n: 2, title: 'Patients book date, day and slot', body: 'The booking form shows the slots for the chosen weekday. Only published slots are available, so the schedule never overfills.' },
+    { n: 3, title: 'Priority number in the slot', body: 'Appointments in the same time slot are numbered by booking order — #1, #2, #3 — so the first patient booked is seen first.' },
+    { n: 4, title: 'Assessment before the visit', body: 'The patient completes the structured assessment through their invite link. The report is ready for the doctor to read at the appointment.' },
   ]
   return (
-    <Section id="how-it-works" title="How it works" lead="Four simple steps, at your pace." tone="muted">
+    <Section id="how-it-works" title="How it works" lead="Four simple steps, from published schedule to a prepared visit." tone="muted">
       <ol className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
         {steps.map((s) => (
           <li key={s.n}>
@@ -226,15 +249,15 @@ function HowItWorks() {
 
 function Features() {
   const features = [
-    { icon: <Brain className="size-5" />, title: 'Adaptive interview', body: 'Questions are chosen based on your answers, so the conversation stays relevant and short.' },
+    { icon: <CalendarClock className="size-5" />, title: 'Days & time slots per doctor', body: 'Every doctor publishes working days and per-day time slots. Booking only offers what is actually available.' },
+    { icon: <Clock className="size-5" />, title: 'Slot priority numbers', body: 'Appointments sharing a time slot are numbered by booking order, so the queue in each slot is unambiguous.' },
+    { icon: <FileText className="size-5" />, title: 'Prior assessment & report', body: 'Each booking carries a structured assessment: symptoms, timeline, possible explanations, safety notes, and next steps.' },
+    { icon: <Brain className="size-5" />, title: 'Adaptive interview', body: 'Questions are chosen based on the patient’s answers, so the assessment stays relevant and short.' },
     { icon: <HeartPulse className="size-5" />, title: 'Safety-first', body: 'Reported warning signs are checked continuously and can immediately redirect the assessment toward urgent care.' },
-    { icon: <FileText className="size-5" />, title: 'Structured report', body: 'Symptoms, timeline, possible explanations, missing information, and next steps — clearly separated.' },
-    { icon: <Download className="size-5" />, title: 'PDF export', body: 'Download a clean, readable PDF of your report to share with a healthcare professional.' },
-    { icon: <Mic className="size-5" />, title: 'Voice input', body: 'Prefer to talk? Use your browser’s speech input where supported. You review the text before it is sent.' },
-    { icon: <TimerReset className="size-5" />, title: 'Retention', body: 'Your assessment data and reports are automatically removed after a booked visit’s 6-hour window — or 24 hours after creation if unbooked. The deadline never resets.' },
+    { icon: <TimerReset className="size-5" />, title: 'Retention', body: 'Assessment data and reports are automatically removed after a booked visit’s 6-hour window — or 24 hours after creation if unbooked. Appointments older than a month are cleaned up too.' },
   ]
   return (
-    <Section id="features" title="Features" lead="Built to be genuinely useful, honest, and respectful of your data.">
+    <Section id="features" title="Features" lead="Built to run a real schedule — and to be honest about the medicine.">
       <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {features.map((f) => (
           <Card key={f.title}>
@@ -374,12 +397,20 @@ function Privacy() {
 
 const faqs = [
   {
+    q: 'How does booking work?',
+    a: 'Each doctor publishes the days they work and the time slots for each day. A patient picks a date — the slots for that weekday appear — then books one. Appointments in the same slot are numbered by booking order, so priority #1 is the first patient booked for that time.',
+  },
+  {
+    q: 'What is the prior assessment?',
+    a: 'Every booking includes an invite link to a structured assessment. The patient describes the problem in their own words and answers focused follow-up questions, and the resulting report — symptoms, timeline, possible explanations with uncertainty, and safety notes — is ready for the doctor to read before the visit.',
+  },
+  {
     q: 'Is MagicDoct a doctor?',
-    a: 'No. MagicDoct is an informational tool. It organizes your symptom information and offers possible explanations with uncertainty. It does not diagnose and does not replace a qualified healthcare professional.',
+    a: 'No. MagicDoct is an informational tool. It organizes symptom information and offers possible explanations with uncertainty. It does not diagnose and does not replace a qualified healthcare professional.',
   },
   {
     q: 'How long is my data kept?',
-    a: 'Each assessment has a fixed maximum lifetime: 6 hours from the visit when it is tied to a booked appointment, or 24 hours from creation when unbooked. After that it is automatically and permanently deleted — the deadline is never extended by activity.',
+    a: 'Each assessment has a fixed maximum lifetime: 6 hours from the visit when it is tied to a booked appointment, or 24 hours from creation when unbooked. After that it is automatically and permanently deleted — the deadline is never extended by activity. Appointments older than one month are removed as well.',
   },
   {
     q: 'Can I come back to an assessment later?',
@@ -427,10 +458,11 @@ function FinalCta() {
   return (
     <section className="border-t border-border bg-navy text-navy-foreground">
       <div className="mx-auto flex max-w-3xl flex-col items-center gap-6 px-4 py-16 text-center sm:px-6 sm:py-20">
-        <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">Ready to organize your symptoms?</h2>
+        <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">Run your schedule with the assessment built in</h2>
         <p className="max-w-xl text-navy-foreground/80">
-          Start a free assessment. It takes a few minutes, and your data is automatically removed after a booked
-          visit’s 6-hour window — or 24 hours after creation if unbooked.
+          Publish your doctors’ days and time slots, take bookings with priority numbers, and read a
+          structured prior assessment before every visit. Assessment data expires automatically — 6
+          hours after a booked visit, 24 hours if unbooked.
         </p>
         <Link
           to={routes.signUp}
@@ -439,7 +471,7 @@ function FinalCta() {
             'bg-primary-foreground text-navy shadow-xs hover:bg-primary-foreground/90 active:bg-primary-foreground/85',
           )}
         >
-          Start an assessment <ArrowRight className="ml-1 size-4" aria-hidden="true" />
+          Set up your practice <ArrowRight className="ml-1 size-4" aria-hidden="true" />
         </Link>
         <p className="text-xs text-navy-foreground/60">
           Informational guidance only — not a diagnosis or a substitute for professional medical advice.
