@@ -19,16 +19,16 @@ export interface DashboardConversation extends Conversation {
 
 /** Fetch the signed-in user's unexpired conversations (RLS-enforced).
  *
- * Invite-linked assessments are excluded: an assessment started from an
- * emailed link belongs to the patient's visit (its owner may even be the
- * booking account), never to this account's own list. */
+ * Invite-linked assessments are included on purpose: a patient starting one
+ * from an emailed link with no session leaves the booking account as owner,
+ * so those rows belong on this dashboard — it is where the org reviews and
+ * deletes them (matching the empty-state copy below the list). */
 export async function fetchActiveConversations(userId: string): Promise<Conversation[]> {
   const supabase = getSupabase()
   const { data, error } = await supabase
     .from('conversations')
     .select('*')
     .eq('user_id', userId)
-    .is('appointment_id', null)
     .gt('expires_at', new Date().toISOString())
     .order('created_at', { ascending: false })
 

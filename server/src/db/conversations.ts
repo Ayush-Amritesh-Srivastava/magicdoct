@@ -159,9 +159,9 @@ export interface ConversationSummary {
   hasReport: boolean
 }
 
-/** Summaries for the dashboard. Expired rows are filtered out, and so are
- * invite-linked assessments: those belong to a patient's emailed link (their
- * owner may be the booking account), never to this account's own list. */
+/** Summaries for the dashboard. Expired rows are filtered out; invite-linked
+ * assessments stay IN — the booking account owns them (a no-session invite
+ * create assigns owner = appointment.user_id), so they belong on the list. */
 export async function listActiveConversations(
   supabase: SupabaseClient,
   userId: string,
@@ -171,7 +171,6 @@ export async function listActiveConversations(
       .from('conversations')
       .select('id, created_at, expires_at, last_activity_at, status, current_stage')
       .eq('user_id', userId)
-      .is('appointment_id', null)
       .gt('expires_at', new Date().toISOString())
       .order('created_at', { ascending: false }),
     supabase.from('reports').select('conversation_id').eq('user_id', userId),
