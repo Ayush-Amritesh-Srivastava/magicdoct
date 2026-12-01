@@ -375,58 +375,122 @@ chatRouter.post(
         typeof startConversationSchema
       >
 
-      // Explicit new assessment only after the user picked a language.
-      if (forceNew) {
-        if (!language) throw errors.validation('Choose a language to start a new assessment.')
-
-        // Daily cap: at most N new assessments per account, 12am to 12am (app tz).
-        const sinceIso = startOfDailyWindow(new Date(), config.dailyAssessment.utcOffsetMinutes)
-        const createdToday = await db.countConversationsSince(supabase, userId, sinceIso)
-        if (createdToday >= config.dailyAssessment.limit) {
-          logger.info('daily_assessment_limit_hit', { userId, createdToday })
-          throw errors.dailyLimit()
-        }
-
-        // Invite link → link the conversation to its appointment so the DB
-        // sets the deadline to visit + 6h (migration 0006). A bad token must
-        // never block the assessment: we fall back to the standard window.
+      // Serialize start/resume per user: the same invite link opened in
+      // several tabs races the "does one already exist?" check, and without
+      // this lock each tab would create its own in-progress assessment.
+      const body = await withTurnLock(`user:${userId}`, async () => {
+        // One invite link → ONE assessment (whatever tab gets here first):
+        // resolve the appointment, then reuse any conversation already
+        // linked to it — in progress OR completed. A patient who already
+        // submitted cannot submit again through the same link.
         const appointmentId = inviteToken
           ? await resolveAppointmentForInvite(supabase, inviteToken)
           : null
+        if (appointmentId) {
+          const linked = await findLinkedConversation(supabase, userId, appointmentId)
+          if (linked) {
+            logger.info('invite_conversation_reused', { userId, appointmentId, conversationId: linked.id })
+            return {
+              conversationId: linked.id,
+              createdAt: linked.created_at,
+              expiresAt: linked.expires_at,
+              resumed: true,
+              needsLanguage: false,
+            }
+          }
+        }
 
-        return res.json(await createWithOpening(supabase, userId, language, voiceGender, appointmentId))
-      }
+        // Explicit new assessment only after the user picked a language.
+        if (forceNew) {
+          if (!language) throw errors.validation('Choose a language to start a new assessment.')
 
-      // Never auto-create. Resume an in-progress interview if there is one.
-      const interview = await db.getLatestActiveInterview(supabase, userId)
-      if (interview) {
-        return res.json({
-          conversationId: interview.id,
-          createdAt: interview.created_at,
-          expiresAt: interview.expires_at,
-          resumed: true,
-          needsLanguage: false,
-        })
-      }
+          // Daily cap: at most N new assessments per account, 12am to 12am (app tz).
+          const sinceIso = startOfDailyWindow(new Date(), config.dailyAssessment.utcOffsetMinutes)
+          const createdToday = await db.countConversationsSince(supabase, userId, sinceIso)
+          if (createdToday >= config.dailyAssessment.limit) {
+            logger.info('daily_assessment_limit_hit', { userId, createdToday })
+            throw errors.dailyLimit()
+          }
 
-      // A completed assessment still exists — do not spawn a new one.
-      const latest = await db.getLatestUnexpiredConversation(supabase, userId)
-      if (latest) {
-        return res.json({
-          conversationId: latest.id,
-          createdAt: latest.created_at,
-          expiresAt: latest.expires_at,
-          resumed: true,
-          needsLanguage: false,
-        })
-      }
+          // Invite link → link the conversation to its appointment so the DB
+          // sets the deadline to visit + 6h (migration 0006). A bad token must
+          // never block the assessment: we fall back to the standard window.
+          return await createWithOpening(supabase, userId, language, voiceGender, appointmentId)
+        }
 
-      res.json({ conversationId: null, needsLanguage: true, resumed: false })
+        // Invite link with no assessment yet → the language picker, never an
+        // unrelated conversation (it must be linked to this appointment).
+        if (inviteToken) {
+          return { conversationId: null, needsLanguage: true, resumed: false }
+        }
+
+        // Never auto-create. Resume an in-progress interview if there is one.
+        const interview = await db.getLatestActiveInterview(supabase, userId)
+        if (interview) {
+          return {
+            conversationId: interview.id,
+            createdAt: interview.created_at,
+            expiresAt: interview.expires_at,
+            resumed: true,
+            needsLanguage: false,
+          }
+        }
+
+        // A completed assessment still exists — do not spawn a new one.
+        const latest = await db.getLatestUnexpiredConversation(supabase, userId)
+        if (latest) {
+          return {
+            conversationId: latest.id,
+            createdAt: latest.created_at,
+            expiresAt: latest.expires_at,
+            resumed: true,
+            needsLanguage: false,
+          }
+        }
+
+        return { conversationId: null, needsLanguage: true, resumed: false }
+      })
+
+      res.json(body)
     } catch (e) {
       next(e)
     }
   },
 )
+
+/**
+ * The conversation already linked to this appointment for this patient —
+ * the single assessment an invite link may ever start. Returns the newest
+ * one (there should be at most one; the per-user lock keeps it that way).
+ * Expired rows are returned too: the client's transcript fetch then reports
+ * 410 instead of letting a stale link start over.
+ */
+async function findLinkedConversation(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  userId: string,
+  appointmentId: string,
+): Promise<{ id: string; created_at: string; expires_at: string } | null> {
+  try {
+    const { data, error } = await supabase
+      .from('conversations')
+      .select('id, created_at, expires_at')
+      .eq('user_id', userId)
+      .eq('appointment_id', appointmentId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (error) {
+      logger.warn('linked_conversation_lookup_failed', { reason: error.message })
+      return null
+    }
+    return (data as { id: string; created_at: string; expires_at: string } | null) ?? null
+  } catch (e) {
+    logger.warn('linked_conversation_lookup_failed', {
+      reason: e instanceof Error ? e.message : 'unknown',
+    })
+    return null
+  }
+}
 
 /**
  * Map an invite token to its appointment id for retention linking.

@@ -1,15 +1,32 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { CalendarDays, Check, ClipboardCopy, LogOut, RefreshCw, Search, Stethoscope } from 'lucide-react'
+import {
+  CalendarDays,
+  Check,
+  ClipboardCopy,
+  FileText,
+  LogOut,
+  MessageSquare,
+  Paperclip,
+  RefreshCw,
+  Search,
+  Stethoscope,
+  TimerReset,
+} from 'lucide-react'
 import {
   clearDoctorSession,
   fetchDoctorAppointments,
+  fetchDoctorConversation,
   fetchDoctorMe,
+  fetchDoctorReport,
   loadDoctorSession,
   type DoctorAppointment,
+  type DoctorConversationView,
+  type DoctorReportView,
   type DoctorSession,
 } from '@/features/doctors/doctorsApi'
 import { inviteUrl } from '@/features/appointments/appointmentsApi'
+import { ReportBody, URGENCY } from '@/features/report/ReportBody'
 import { Logo } from '@/components/brand/Logo'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -17,11 +34,19 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { formatDateTime } from '@/lib/expiry'
+import { formatDateTime, formatRemaining } from '@/lib/expiry'
 import { getErrorMessage } from '@/lib/errors'
 import { routes } from '@/lib/routes'
 
 type Filter = 'upcoming' | 'today' | 'past'
+
+/** Which read-only assessment view an appointment row is showing. */
+type ViewerKind = 'transcript' | 'report'
+
+interface ViewerState {
+  appointmentId: string
+  kind: ViewerKind
+}
 
 const FILTERS: { key: Filter; label: string }[] = [
   { key: 'upcoming', label: 'Upcoming' },
@@ -48,6 +73,7 @@ export default function DoctorPage() {
   const [filter, setFilter] = useState<Filter>('upcoming')
   const [query, setQuery] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [viewer, setViewer] = useState<ViewerState | null>(null)
 
   const load = useCallback(async () => {
     if (!loadDoctorSession()) {
@@ -227,7 +253,14 @@ export default function DoctorPage() {
                   <ul className="flex flex-col gap-3">
                     {group.items.map((a) => (
                       <li key={a.id}>
-                        <AppointmentRow appointment={a} copied={copiedId === a.id} onCopyLink={() => void onCopyLink(a)} />
+                        <AppointmentRow
+                          appointment={a}
+                          copied={copiedId === a.id}
+                          onCopyLink={() => void onCopyLink(a)}
+                          viewerKind={viewer?.appointmentId === a.id ? viewer.kind : null}
+                          onOpenViewer={(kind) => setViewer({ appointmentId: a.id, kind })}
+                          onCloseViewer={() => setViewer(null)}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -245,10 +278,17 @@ function AppointmentRow({
   appointment: a,
   copied,
   onCopyLink,
+  viewerKind,
+  onOpenViewer,
+  onCloseViewer,
 }: {
   appointment: DoctorAppointment
   copied: boolean
   onCopyLink: () => void
+  /** Which panel this row shows, or null when collapsed. */
+  viewerKind: ViewerKind | null
+  onOpenViewer: (kind: ViewerKind) => void
+  onCloseViewer: () => void
 }) {
   return (
     <Card>
@@ -266,6 +306,28 @@ function AppointmentRow({
           ) : a.upcoming ? (
             <Badge variant="muted">Upcoming</Badge>
           ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenViewer('transcript')}
+            aria-expanded={viewerKind === 'transcript'}
+          >
+            <MessageSquare className="size-4" aria-hidden="true" />
+            Transcript
+          </Button>
+          {a.report && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onOpenViewer('report')}
+              aria-expanded={viewerKind === 'report'}
+            >
+              <FileText className="size-4" aria-hidden="true" />
+              Report
+            </Button>
+          )}
           {a.invite_token && (
             <Button type="button" variant="outline" size="sm" onClick={onCopyLink} aria-label={`Copy invite link for ${a.patient_name}`}>
               {copied ? (
@@ -278,7 +340,221 @@ function AppointmentRow({
           )}
         </div>
       </CardContent>
+
+      {viewerKind && (
+        <div className="border-t px-6 pb-6 pt-4" aria-label={`Assessment for ${a.patient_name}`}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1 rounded-lg border bg-muted/40 p-1" role="group" aria-label="Assessment views">
+              <button
+                type="button"
+                onClick={() => onOpenViewer('transcript')}
+                aria-pressed={viewerKind === 'transcript'}
+                className={
+                  'rounded-md px-3 py-1.5 text-sm font-medium transition-colors ' +
+                  (viewerKind === 'transcript'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground')
+                }
+              >
+                Transcript
+              </button>
+              {a.report && (
+                <button
+                  type="button"
+                  onClick={() => onOpenViewer('report')}
+                  aria-pressed={viewerKind === 'report'}
+                  className={
+                    'rounded-md px-3 py-1.5 text-sm font-medium transition-colors ' +
+                    (viewerKind === 'report'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground')
+                  }
+                >
+                  Report
+                </button>
+              )}
+            </div>
+            <Button type="button" variant="ghost" size="sm" onClick={onCloseViewer}>
+              Close
+            </Button>
+          </div>
+          <AssessmentPanel appointment={a} kind={viewerKind} />
+        </div>
+      )}
     </Card>
+  )
+}
+
+/* ---- Read-only assessment viewer (transcript + report) ----------------- */
+
+type PanelState =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string }
+  | { kind: 'conversation'; view: DoctorConversationView }
+  | { kind: 'report'; view: DoctorReportView }
+
+/**
+ * Fetches and renders ONE read-only slice of an appointment's assessment —
+ * the interview transcript or the structured report. Nothing here can
+ * mutate the assessment: the doctor session only has GET endpoints.
+ */
+function AssessmentPanel({ appointment, kind }: { appointment: DoctorAppointment; kind: ViewerKind }) {
+  const [state, setState] = useState<PanelState>({ kind: 'loading' })
+  const [nonce, setNonce] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let cancelled = false
+    setState({ kind: 'loading' })
+    ;(async () => {
+      try {
+        if (kind === 'transcript') {
+          const view = await fetchDoctorConversation(appointment.id, controller.signal)
+          if (!cancelled) setState({ kind: 'conversation', view })
+        } else {
+          const view = await fetchDoctorReport(appointment.id, controller.signal)
+          if (!cancelled) setState({ kind: 'report', view })
+        }
+      } catch (e) {
+        if (cancelled || controller.signal.aborted) return
+        setState({ kind: 'error', message: getErrorMessage(e) })
+      }
+    })()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [appointment.id, kind, nonce])
+
+  if (state.kind === 'loading') {
+    return (
+      <div className="flex flex-col gap-2" aria-label="Loading assessment">
+        <Skeleton className="h-16 w-full rounded-xl" />
+        <Skeleton className="h-16 w-4/5 rounded-xl" />
+        <Skeleton className="h-16 w-3/5 rounded-xl" />
+      </div>
+    )
+  }
+
+  if (state.kind === 'error') {
+    return (
+      <Alert variant="destructive" live>
+        <AlertTitle>Could not load this assessment</AlertTitle>
+        <AlertDescription className="flex items-center gap-3">
+          <span>{state.message}</span>
+          <Button variant="outline" size="sm" onClick={() => setNonce((n) => n + 1)}>
+            <RefreshCw className="size-4" aria-hidden="true" /> Retry
+          </Button>
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
+  if (state.kind === 'conversation') {
+    const { view } = state
+    if (view.expired) {
+      return (
+        <Alert variant="warning">
+          <TimerReset className="size-5" aria-hidden="true" />
+          <div className="flex-1">
+            <AlertTitle>Transcript no longer available</AlertTitle>
+            <AlertDescription>
+              Assessment data is permanently deleted 6 hours after the visit — this transcript has passed its
+              retention deadline.
+            </AlertDescription>
+          </div>
+        </Alert>
+      )
+    }
+    if (!view.conversation) {
+      return (
+        <p className="text-sm text-muted-foreground">
+          The patient hasn't started the assessment from the invite link yet. Share the link so they can complete it
+          before the visit.
+        </p>
+      )
+    }
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-xs text-muted-foreground">
+          Started {formatDateTime(view.conversation.createdAt)} · view-only
+          {view.attachmentCount > 0 && (
+            <span className="inline-flex items-center gap-1">
+              {' · '}
+              <Paperclip className="size-3" aria-hidden="true" />
+              {view.attachmentCount} photo{view.attachmentCount === 1 ? '' : 's'}/file
+              {view.attachmentCount === 1 ? '' : 's'} shared (shown in the report)
+            </span>
+          )}
+        </p>
+        {view.messages.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No messages yet.</p>
+        ) : (
+          <ul className="flex flex-col gap-3">
+            {view.messages.map((m) => (
+              <li key={m.id} className="flex max-w-[92%] flex-col sm:max-w-[80%]">
+                <span className="mb-1 text-xs text-muted-foreground">
+                  {m.role === 'assistant' ? 'MagicDoct' : appointment.patient_name}
+                </span>
+                <div
+                  className={
+                    'whitespace-pre-wrap break-words rounded-xl border px-3 py-2 text-sm ' +
+                    (m.role === 'assistant'
+                      ? 'bg-muted text-foreground'
+                      : 'border-primary/30 bg-primary/10 text-foreground')
+                  }
+                >
+                  {m.content}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    )
+  }
+
+  const { view } = state
+  if (view.expired) {
+    return (
+      <Alert variant="warning">
+        <TimerReset className="size-5" aria-hidden="true" />
+        <div className="flex-1">
+          <AlertTitle>Report no longer available</AlertTitle>
+          <AlertDescription>
+            Assessment data is permanently deleted 6 hours after the visit — this report has passed its retention
+            deadline.
+          </AlertDescription>
+        </div>
+      </Alert>
+    )
+  }
+  if (!view.report) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        No report yet — it appears once the patient completes the assessment.
+      </p>
+    )
+  }
+
+  const urgency = URGENCY[view.report.report.safetyUrgency.level]
+  return (
+    <div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          Generated {formatDateTime(view.report.createdAt)} · view-only
+        </p>
+        <div className="flex items-center gap-2">
+          <Badge variant={urgency.badge as never}>{urgency.label}</Badge>
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <TimerReset className="size-3.5 text-primary" aria-hidden="true" />
+            Expires in {formatRemaining(view.report.expiresAt)}
+          </span>
+        </div>
+      </div>
+      {/* Same sections as the patient's report, minus nearby-care suggestions. */}
+      <ReportBody report={view.report.report} showNearbyCare={false} />
+    </div>
   )
 }
 

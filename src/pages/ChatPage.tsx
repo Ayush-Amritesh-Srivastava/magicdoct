@@ -183,8 +183,23 @@ export default function ChatPage() {
     setLoadState({ kind: 'loading' })
     setSendError(null)
     try {
-      // Explicit "new assessment" never reuses a completed one.
+      // Explicit "new assessment" never reuses a completed one — EXCEPT
+      // through an invite link, where the server decides: one link is one
+      // assessment, so a link with an already-linked conversation resumes
+      // it (even after submission) instead of starting a second one.
       if (wantsNew && !requestedId) {
+        if (!inviteToken) {
+          setLoadState({ kind: 'pick_language' })
+          setPendingLanguage(null)
+          return
+        }
+        const meta = await startOrResumeConversation({ inviteToken })
+        if (meta.conversationId) {
+          if (meta.language) setLanguage(meta.language)
+          const transcript = await fetchTranscript(meta.conversationId)
+          applyTranscript(transcript)
+          return
+        }
         setLoadState({ kind: 'pick_language' })
         setPendingLanguage(null)
         return
@@ -213,7 +228,7 @@ export default function ChatPage() {
       }
       setLoadState({ kind: 'error', message: getErrorMessage(e) })
     }
-  }, [user, requestedId, wantsNew, applyTranscript])
+  }, [user, requestedId, wantsNew, inviteToken, applyTranscript])
 
   useEffect(() => {
     void load()
@@ -611,7 +626,7 @@ export default function ChatPage() {
                 <Button
                   key={opt.id}
                   variant="outline"
-                  className="h-auto justify-start p-4 text-left hover:border-primary/50 transition-all cursor-pointer"
+                  className="h-auto justify-start p-4 text-left whitespace-normal hover:border-primary/50 transition-all cursor-pointer"
                   onClick={() => setPendingLanguage(opt.id)}
                 >
                   <div className="flex w-full items-center justify-between gap-3">
@@ -652,7 +667,7 @@ export default function ChatPage() {
             <CardContent className="flex flex-col gap-3">
               <Button
                 variant="outline"
-                className="h-auto justify-start p-4 text-left hover:border-primary/50 transition-all cursor-pointer"
+                className="h-auto justify-start p-4 text-left whitespace-normal hover:border-primary/50 transition-all cursor-pointer"
                 disabled={startingMode !== null}
                 loading={startingMode === 'text'}
                 onClick={() => void startWithMode('text')}
@@ -669,7 +684,7 @@ export default function ChatPage() {
               </Button>
               <Button
                 variant="outline"
-                className="h-auto justify-start p-4 text-left hover:border-primary/50 transition-all cursor-pointer"
+                className="h-auto justify-start p-4 text-left whitespace-normal hover:border-primary/50 transition-all cursor-pointer"
                 disabled={startingMode !== null}
                 loading={startingMode === 'voice'}
                 onClick={() => void startWithMode('voice')}
@@ -984,7 +999,7 @@ export default function ChatPage() {
                 disabled={sending || expired}
                 rows={2}
                 aria-label="Your message"
-                className="min-h-[56px] resize-none"
+                className="min-h-[56px] min-w-0 resize-none"
               />
               {mode === 'voice' && (
                 <Button

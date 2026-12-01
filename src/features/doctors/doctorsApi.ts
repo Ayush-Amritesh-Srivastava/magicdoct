@@ -16,6 +16,7 @@
 import { apiFetch, ApiError } from '@/lib/api'
 import { getSupabase } from '@/lib/supabase'
 import type { DoctorAvailability } from '@/lib/database.types'
+import type { ReportFetched } from '@/features/report/reportApi'
 
 export type { DoctorAvailability }
 
@@ -206,4 +207,62 @@ export async function fetchDoctorAppointments(): Promise<DoctorAppointment[]> {
     token: doctorToken(),
   })
   return res.appointments
+}
+
+/* ---- Viewer: read-only transcript + report for one appointment --------- */
+
+export interface DoctorConversationMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  sequenceNumber: number
+  createdAt: string
+}
+
+export interface DoctorConversationView {
+  /** null when the patient hasn't started the assessment from the link. */
+  conversation: {
+    id: string
+    createdAt: string
+    expiresAt: string
+    status: string
+    currentStage: string
+  } | null
+  /** Retention deadline passed — transcript withheld, status only. */
+  expired: boolean
+  messages: DoctorConversationMessage[]
+  /**
+   * Photos/files the patient attached — the files themselves stay behind
+   * patient-only signed URLs, so the doctor view shows the count only.
+   */
+  attachmentCount: number
+}
+
+export interface DoctorReportView {
+  /** Same shape as the owner's GET /api/report/:conversationId, or null. */
+  report: ReportFetched | null
+  /** Retention deadline passed — report withheld. */
+  expired: boolean
+}
+
+/** The linked assessment's transcript, view-only (doctor session auth). */
+export async function fetchDoctorConversation(
+  appointmentId: string,
+  signal?: AbortSignal,
+): Promise<DoctorConversationView> {
+  return apiFetch<DoctorConversationView>(
+    `/api/doctors/appointments/${encodeURIComponent(appointmentId)}/conversation`,
+    { token: doctorToken(), signal },
+  )
+}
+
+/** The linked assessment's report, view-only (doctor session auth). */
+export async function fetchDoctorReport(
+  appointmentId: string,
+  signal?: AbortSignal,
+): Promise<DoctorReportView> {
+  return apiFetch<DoctorReportView>(
+    `/api/doctors/appointments/${encodeURIComponent(appointmentId)}/report`,
+    { token: doctorToken(), signal },
+  )
 }

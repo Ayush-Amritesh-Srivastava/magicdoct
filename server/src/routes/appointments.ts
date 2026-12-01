@@ -326,19 +326,22 @@ appointmentsRouter.post(
  * The report of the assessment linked to an appointment (via the invite
  * token → conversation → report), or null when no report is ready yet.
  *
+ * Ownership note: the conversation belongs to the PATIENT's account while
+ * the appointment belongs to the practice — so this walks appointment_id
+ * only, never a user_id. Callers must have already proven they own the
+ * appointment (practice/doctor scope on the appointment row itself).
+ *
  * Retention note: the linked conversation's deadline is appointment + 6h
  * (migration 0006), so a report found here is only ever surfaced inside that
  * window — the report/PDF access paths still enforce expiry independently.
  */
 export async function findLinkedReport(
   supabase: ReturnType<typeof getSupabaseAdmin>,
-  userId: string,
   appointmentId: string,
 ): Promise<AppointmentReport | null> {
   const { data: conversation, error: conversationError } = await supabase
     .from('conversations')
     .select('id, created_at, expires_at, status, current_stage')
-    .eq('user_id', userId)
     .eq('appointment_id', appointmentId)
     .order('created_at', { ascending: false })
     .limit(1)
@@ -362,7 +365,6 @@ export async function findLinkedReport(
     .from('reports')
     .select('id')
     .eq('conversation_id', linked.id)
-    .eq('user_id', userId)
     .maybeSingle();
   if (!report) return null;
 
@@ -398,7 +400,7 @@ appointmentsRouter.get('/appointments', requireAuth, async (req, res, next) => {
     const withReport = await Promise.all(
       numbered.map(async (appointment) => ({
         ...appointment,
-        report: await findLinkedReport(supabase, userId, appointment.id),
+        report: await findLinkedReport(supabase, appointment.id),
       })),
     );
 

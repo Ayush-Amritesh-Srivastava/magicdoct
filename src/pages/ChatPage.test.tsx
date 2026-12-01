@@ -326,6 +326,37 @@ describe('ChatPage', () => {
     expect(mockStartOrResume).not.toHaveBeenCalled()
   })
 
+  // ---- Invite links: ONE link = ONE assessment, no matter how it's opened --
+
+  it('resumes the invite-linked assessment instead of starting a second one', async () => {
+    mockStartOrResume.mockResolvedValue({
+      conversationId: 'c-1',
+      createdAt: new Date().toISOString(),
+      expiresAt: futureIso(),
+      resumed: true,
+      needsLanguage: false,
+      language: 'hi',
+    })
+
+    // The same link opened again (another tab, or after submission) must
+    // land back on the linked conversation — never the language picker.
+    renderChat('/chat?new=1&invite=tok-1')
+
+    await waitFor(() => expect(mockStartOrResume).toHaveBeenCalledWith({ inviteToken: 'tok-1' }))
+    await waitFor(() => expect(screen.getByText('Hello, how can I help?')).toBeInTheDocument())
+    expect(screen.queryByText(/choose your language/i)).not.toBeInTheDocument()
+  })
+
+  it('shows the language picker when the invite has no assessment yet', async () => {
+    mockStartOrResume.mockResolvedValue({ conversationId: null, needsLanguage: true })
+
+    renderChat('/chat?new=1&invite=tok-1')
+
+    await waitFor(() => expect(mockStartOrResume).toHaveBeenCalledWith({ inviteToken: 'tok-1' }))
+    await waitFor(() => expect(screen.getByText(/choose your language/i)).toBeInTheDocument())
+    expect(mockFetchTranscript).not.toHaveBeenCalled()
+  })
+
   it('starts the assessment in the chosen language after the picker', async () => {
     const user = userEvent.setup()
     mockStartOrResume.mockResolvedValue({

@@ -12,9 +12,11 @@ import {
   removeCredential,
   signDoctorSession,
   verifyCredentials,
+  type DoctorSession,
 } from '../services/doctorCredentials.js';
 import { findLinkedReport } from './appointments.js';
 import { isMissingTable } from './account.js';
+import { isExpired } from '../db/conversations.js';
 import {
   appointmentRetentionCutoff,
   parseAvailability,
@@ -70,6 +72,89 @@ async function assertDoctorExists(rowId: string, practiceId: string): Promise<vo
     throw errors.internal();
   }
   if (!data) throw errors.unauthorized();
+}
+
+/** The doctor's row id — tokens minted before it existed read the credential. */
+async function resolveDoctorRowId(session: DoctorSession): Promise<string | null> {
+  if (session.rowId) return session.rowId;
+  const credential = (await listCredentials()).find((row) => row.doctorId === session.doctorId);
+  return credential?.rowId ?? null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Prove the appointment belongs to THIS doctor in THIS practice, or throw.
+ *
+ * Every viewer endpoint starts here. Ownership never rests on the patient's
+ * account: the doctor session carries no patient identity, and the linked
+ * conversation belongs to the patient's own user id (or, today, whoever
+ * happened to book). The appointment row is the only trustworthy anchor.
+ */
+async function assertDoctorOwnsAppointment(session: DoctorSession, appointmentId: string): Promise<void> {
+  if (!UUID_RE.test(appointmentId)) throw errors.notFound('appointment');
+  const rowId = await resolveDoctorRowId(session);
+  if (!rowId) throw errors.unauthorized();
+
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from('appointments')
+    .select('id')
+    .eq('id', appointmentId)
+    .eq('practice_id', session.practiceId)
+    .eq('doctor_id', rowId)
+    .maybeSingle();
+  if (error) {
+    if (isMissingTable(error.code)) throw errors.migrationPending();
+    logger.error('doctor_appointment_lookup_failed', { practiceId: session.practiceId, reason: error.message });
+    throw errors.internal();
+  }
+  // 404 for both "not this doctor's" and "does not exist" — no existence leak.
+  if (!data) throw errors.notFound('appointment');
+}
+
+interface LinkedConversationRow {
+  id: string;
+  created_at: string;
+  expires_at: string;
+  status: string;
+  current_stage: string;
+  assessment_state: Record<string, unknown> | null;
+}
+
+/**
+ * How many photos/files the patient attached during the assessment.
+ * The files themselves stay behind patient-only signed URLs; the doctor
+ * view surfaces the count so a text-only transcript is never mistaken for
+ * the whole story.
+ */
+export function attachmentCountOf(state: Record<string, unknown> | null): number {
+  const list = (state as { attachments?: unknown[] } | null)?.attachments;
+  return Array.isArray(list) ? list.length : 0;
+}
+
+/**
+ * The newest conversation linked to an appointment — found through
+ * `appointment_id` alone (ownership was already proven on the appointment).
+ * Returns null when no assessment has been started from the invite link.
+ */
+async function findConversationForAppointment(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  appointmentId: string,
+): Promise<LinkedConversationRow | null> {
+  const { data, error } = await supabase
+    .from('conversations')
+    .select('id, created_at, expires_at, status, current_stage, assessment_state')
+    .eq('appointment_id', appointmentId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) {
+    if (isMissingTable(error.code)) throw errors.migrationPending();
+    logger.error('doctor_conversation_lookup_failed', { appointmentId, reason: error.message });
+    throw errors.internal();
+  }
+  return (data as LinkedConversationRow | null) ?? null;
 }
 
 /* ---- Doctor sign-in (CSV credentials, no Supabase Auth) ---------------- */
@@ -186,12 +271,7 @@ doctorsRouter.get('/doctors/appointments', requireDoctor, async (req, res, next)
     const supabase = getSupabaseAdmin();
 
     // Only THIS doctor's appointments — never the whole practice's list.
-    // Older tokens carry no rowId, so resolve it from the credential.
-    let rowId = session.rowId;
-    if (!rowId) {
-      const credential = (await listCredentials()).find((row) => row.doctorId === session.doctorId);
-      rowId = credential?.rowId;
-    }
+    const rowId = await resolveDoctorRowId(session);
     if (!rowId) throw errors.unauthorized();
 
     const { data, error } = await supabase
@@ -224,11 +304,165 @@ doctorsRouter.get('/doctors/appointments', requireDoctor, async (req, res, next)
         ...row,
         doctorName: session.name,
         upcoming: Date.parse(row.scheduled_for) >= now,
-        report: await findLinkedReport(supabase, row.user_id, row.id),
+        report: await findLinkedReport(supabase, row.id),
       })),
     );
 
     res.json({ appointments: withReport });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/* ---- Doctor viewer: view-only transcript + report for an appointment --- */
+
+interface ViewerConversation {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  status: string;
+  currentStage: string;
+}
+
+function toViewerConversation(row: LinkedConversationRow): ViewerConversation {
+  return {
+    id: row.id,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    status: row.status,
+    currentStage: row.current_stage,
+  };
+}
+
+/**
+ * GET /api/doctors/appointments/:id/conversation — the linked assessment's
+ * transcript, read-only.
+ *
+ * Chain: appointment (proven this doctor's) → conversation by
+ * `appointment_id` → messages by `conversation_id`. No patient user-id
+ * filter anywhere: the patient's account is irrelevant to the doctor's
+ * right to read their own appointment's assessment.
+ *
+ * Responses (all include `attachmentCount` — photos/files the patient
+ * shared, which stay behind patient-only signed URLs):
+ *   - no assessment started  → { conversation: null, expired: false, messages: [], … }
+ *   - retention deadline hit → { conversation, expired: true, messages: [], … }
+ *   - otherwise              → { conversation, expired: false, messages: [...], … }
+ */
+doctorsRouter.get('/doctors/appointments/:id/conversation', requireDoctor, async (req, res, next) => {
+  try {
+    const session = req.doctor!;
+    const rawId = req.params.id;
+    const appointmentId = Array.isArray(rawId) ? (rawId[0] ?? '') : (rawId ?? '');
+    await assertDoctorOwnsAppointment(session, appointmentId);
+    const supabase = getSupabaseAdmin();
+
+    const conversation = await findConversationForAppointment(supabase, appointmentId);
+    if (!conversation) {
+      res.json({ conversation: null, expired: false, messages: [], attachmentCount: 0 });
+      return;
+    }
+
+    const viewer = toViewerConversation(conversation);
+    const attachmentCount = attachmentCountOf(conversation.assessment_state);
+    if (isExpired(conversation.expires_at)) {
+      // Retention deadline passed — surface status only, never the transcript.
+      res.json({ conversation: viewer, expired: true, messages: [], attachmentCount });
+      return;
+    }
+
+    // Messages by conversation_id ONLY — the appointment chain already
+    // proved ownership, and the doctor session has no patient user id.
+    const { data: messages, error } = await supabase
+      .from('messages')
+      .select('id, role, content, sequence_number, created_at')
+      .eq('conversation_id', conversation.id)
+      .gt('expires_at', new Date().toISOString())
+      .order('sequence_number', { ascending: true });
+    if (error) {
+      if (isMissingTable(error.code)) throw errors.migrationPending();
+      logger.error('doctor_messages_failed', { appointmentId, reason: error.message });
+      throw errors.internal();
+    }
+
+    res.json({
+      conversation: viewer,
+      expired: false,
+      attachmentCount,
+      messages: (messages ?? []).map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        sequenceNumber: m.sequence_number,
+        createdAt: m.created_at,
+      })),
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/**
+ * GET /api/doctors/appointments/:id/report — the linked assessment's
+ * structured report, read-only. Same ownership chain as the transcript.
+ *
+ * Responses:
+ *   - no assessment / no report yet → { report: null, expired: false }
+ *   - retention deadline hit        → { report: null, expired: true }
+ *   - report ready                  → { report: ReportFetched-shaped, expired: false }
+ *
+ * The `report` object mirrors GET /api/report/:conversationId exactly, so
+ * the client reuses one renderer for both views.
+ */
+doctorsRouter.get('/doctors/appointments/:id/report', requireDoctor, async (req, res, next) => {
+  try {
+    const session = req.doctor!;
+    const rawId = req.params.id;
+    const appointmentId = Array.isArray(rawId) ? (rawId[0] ?? '') : (rawId ?? '');
+    await assertDoctorOwnsAppointment(session, appointmentId);
+    const supabase = getSupabaseAdmin();
+
+    const conversation = await findConversationForAppointment(supabase, appointmentId);
+    if (!conversation) {
+      res.json({ report: null, expired: false });
+      return;
+    }
+    if (isExpired(conversation.expires_at)) {
+      res.json({ report: null, expired: true });
+      return;
+    }
+
+    // Report by conversation_id ONLY — same rationale as the transcript.
+    const { data: report, error } = await supabase
+      .from('reports')
+      .select('id, created_at, expires_at, report_data')
+      .eq('conversation_id', conversation.id)
+      .maybeSingle();
+    if (error) {
+      if (isMissingTable(error.code)) throw errors.migrationPending();
+      logger.error('doctor_report_failed', { appointmentId, reason: error.message });
+      throw errors.internal();
+    }
+    if (!report) {
+      res.json({ report: null, expired: false });
+      return;
+    }
+    // The row carries its own deadline too — honour whichever is stricter.
+    if (isExpired(report.expires_at)) {
+      res.json({ report: null, expired: true });
+      return;
+    }
+
+    res.json({
+      report: {
+        reportId: report.id,
+        conversationId: conversation.id,
+        createdAt: report.created_at,
+        expiresAt: conversation.expires_at,
+        report: report.report_data,
+      },
+      expired: false,
+    });
   } catch (e) {
     next(e);
   }

@@ -27,20 +27,24 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-card/85 backdrop-blur supports-[backdrop-filter]:bg-card/70">
-      <nav className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6" aria-label="Main">
-        <Link to={routes.home} className="flex items-center" aria-label="MagicDoct home">
+      <nav className="mx-auto flex h-16 max-w-6xl items-center px-4 sm:px-6" aria-label="Main">
+        {/* Equal-flex side columns keep the section links dead-centre —
+            justify-between alone drifts them left whenever the auth buttons
+            are wider than the logo. */}
+        <Link to={routes.home} className="flex flex-1 items-center" aria-label="MagicDoct home">
           <Logo />
         </Link>
 
-        {/* Desktop links */}
+        {/* Desktop links — h-8 matches the sm buttons exactly, so the whole
+            bar shares one height and one baseline. */}
         <div className="hidden items-center gap-1 lg:flex">
           {navLinks.map((l) => (
             <a
               key={l.href}
               href={l.href}
               className={cn(
-                'rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground',
-                onLanding && hash === l.href && 'text-foreground',
+                'flex h-8 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground',
+                onLanding && hash === l.href.slice(1) && 'text-foreground',
               )}
             >
               {l.label}
@@ -48,7 +52,7 @@ export function Navbar() {
           ))}
         </div>
 
-        <div className="hidden items-center gap-2 lg:flex">
+        <div className="hidden flex-1 items-center justify-end gap-2 lg:flex">
           <Link to={routes.signIn} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
             Sign in
           </Link>
@@ -60,7 +64,7 @@ export function Navbar() {
         {/* Mobile toggle */}
         <button
           type="button"
-          className="inline-flex size-10 items-center justify-center rounded-md text-foreground hover:bg-muted lg:hidden"
+          className="ml-auto inline-flex size-10 items-center justify-center rounded-md text-foreground hover:bg-muted lg:hidden"
           aria-expanded={open}
           aria-controls="mobile-nav"
           aria-label={open ? 'Close menu' : 'Open menu'}
@@ -79,7 +83,10 @@ export function Navbar() {
                 key={l.href}
                 href={l.href}
                 onClick={() => setOpen(false)}
-                className="rounded-md px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                className={cn(
+                  'flex h-10 items-center rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground',
+                  onLanding && hash === l.href.slice(1) && 'bg-muted text-foreground',
+                )}
               >
                 {l.label}
               </a>
