@@ -370,14 +370,21 @@ function AvailabilityEditor({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
 
-  const activeDays = DAY_KEYS.filter((day) => (draft[day]?.length ?? 0) > 0)
+  // A day is "working" when its KEY exists in the draft — even with no slots
+  // yet (`{ mon: [] }`): that's exactly the state where the editor must show
+  // the day's time input, or the first slot could never be added. Slots are
+  // added one at a time, so `.length > 0` would hide the input for every new
+  // day (caught by the first live save test).
+  const activeDays = DAY_KEYS.filter((day) => draft[day] !== undefined)
 
   function toggleDay(day: DayKey) {
     setSaved(false)
     setSaveError(null)
     setDraft((prev) => {
       const next = { ...prev }
-      if (next[day]?.length) delete next[day]
+      // Key presence = working day (a day may be on with zero slots yet), so
+      // test presence — `?.length` would make an empty day impossible to turn off.
+      if (next[day] !== undefined) delete next[day]
       else next[day] = []
       return next
     })
@@ -444,7 +451,7 @@ function AvailabilityEditor({
       {/* Day pills — a day with slots is "working". */}
       <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Working days">
         {DAY_KEYS.map((day) => {
-          const on = (draft[day]?.length ?? 0) > 0
+          const on = draft[day] !== undefined
           return (
             <button
               key={day}
