@@ -67,7 +67,7 @@ export function Navbar() {
               html.setAttribute('data-theme', theme === 'dark' ? 'light' : 'dark')
             }}
             aria-label={document.documentElement.dataset.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'bg-card/50')}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
