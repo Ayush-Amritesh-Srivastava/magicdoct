@@ -1,4 +1,4 @@
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Route, Routes, useSearchParams } from 'react-router-dom'
 import { AuthProvider } from '@/features/auth/AuthProvider'
 import { RequireAuth } from '@/features/auth/RequireAuth'
 import { PracticeProvider } from '@/features/practice/PracticeProvider'
@@ -30,6 +30,20 @@ function Protected({ children }: { children: React.ReactNode }) {
       <AppShell>{children}</AppShell>
     </RequireAuth>
   )
+}
+
+/**
+ * Chat/report reachable WITHOUT a session when the URL carries an invite
+ * token: the emailed link is the capability credential, so the patient runs
+ * (and reads) their one assessment with no sign-in, on any browser. The
+ * shell renders chrome-free for it (patientAssessment mode), and the server
+ * independently proves the token on every request. Without a token this is
+ * exactly `Protected`.
+ */
+function ProtectedOrInvite({ children }: { children: React.ReactNode }) {
+  const [searchParams] = useSearchParams()
+  if (searchParams.get('invite')) return <AppShell>{children}</AppShell>
+  return <Protected>{children}</Protected>
 }
 
 /** A section that also needs the practice (organisation) account to exist. */
@@ -87,22 +101,23 @@ export default function App() {
                 </Protected>
               }
             />
-            {/* Chat — reachable from an invite link or a report; the
-                organisation's sidebar has no "new assessment" entry. */}
+            {/* Chat — reachable from an invite link (no sign-in: the token
+                is the credential) or a report; the organisation's sidebar
+                has no "new assessment" entry. */}
             <Route
               path={routes.chat}
               element={
-                <Protected>
+                <ProtectedOrInvite>
                   <ChatPage />
-                </Protected>
+                </ProtectedOrInvite>
               }
             />
             <Route
               path={routes.reportRaw}
               element={
-                <Protected>
+                <ProtectedOrInvite>
                   <ReportPage />
-                </Protected>
+                </ProtectedOrInvite>
               }
             />
 

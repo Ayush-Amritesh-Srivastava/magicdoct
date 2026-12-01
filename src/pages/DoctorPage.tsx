@@ -294,7 +294,19 @@ function AppointmentRow({
     <Card>
       <CardContent className="flex flex-col gap-3 pt-6 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <p className="font-medium">{a.patient_name}</p>
+          {/* Booking order inside the shared time slot — the same #N of M
+              the appointments list shows, so the doctor sees who is first. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-medium">{a.patient_name}</p>
+            {Boolean(a.slotCount && a.slotCount > 1) && (
+              <Badge
+                variant="muted"
+                title={`Appointment #${a.priority} of ${a.slotCount} booked for this time slot`}
+              >
+                #{a.priority} of {a.slotCount}
+              </Badge>
+            )}
+          </div>
           <p className="truncate text-sm text-muted-foreground">{a.patient_email}</p>
           <p className="mt-1 text-sm text-muted-foreground">{formatDateTime(a.scheduled_for)}</p>
           {a.reason && <p className="mt-1 text-sm text-muted-foreground">{a.reason}</p>}

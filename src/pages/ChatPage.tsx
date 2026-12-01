@@ -179,7 +179,9 @@ export default function ChatPage() {
   )
 
   const load = useCallback(async () => {
-    if (!user) return
+    // Invite links run without an account (the token is the credential);
+    // anything else needs the signed-in user.
+    if (!user && !inviteToken) return
     setLoadState({ kind: 'loading' })
     setSendError(null)
     try {
@@ -196,7 +198,7 @@ export default function ChatPage() {
         const meta = await startOrResumeConversation({ inviteToken })
         if (meta.conversationId) {
           if (meta.language) setLanguage(meta.language)
-          const transcript = await fetchTranscript(meta.conversationId)
+          const transcript = await fetchTranscript(meta.conversationId, { inviteToken })
           applyTranscript(transcript)
           return
         }
@@ -206,19 +208,26 @@ export default function ChatPage() {
       }
 
       if (requestedId) {
-        const transcript = await fetchTranscript(requestedId)
+        // Invite mode carries the token; a session call stays a plain fetch.
+        const transcript = inviteToken
+          ? await fetchTranscript(requestedId, { inviteToken })
+          : await fetchTranscript(requestedId)
         applyTranscript(transcript)
         return
       }
 
-      const meta = await startOrResumeConversation()
+      const meta = inviteToken
+        ? await startOrResumeConversation({ inviteToken })
+        : await startOrResumeConversation()
       if (meta.needsLanguage || !meta.conversationId) {
         setLoadState({ kind: 'pick_language' })
         setPendingLanguage(null)
         return
       }
       if (meta.language) setLanguage(meta.language)
-      const transcript = await fetchTranscript(meta.conversationId)
+      const transcript = inviteToken
+        ? await fetchTranscript(meta.conversationId, { inviteToken })
+        : await fetchTranscript(meta.conversationId)
       applyTranscript(transcript)
     } catch (e) {
       const status = (e as { status?: number })?.status
@@ -338,10 +347,16 @@ export default function ChatPage() {
       storeLanguage(chosenLanguage)
       setMode(chatMode)
       storeMode(chatMode)
-      // Drop the invite token from the URL once it has been consumed, but keep
-      // the patient-assessment marker so the app renders chrome-free for it.
+      // Keep the invite token in the URL: it is the credential for every
+      // later call in this assessment (messages, attachments, report), and
+      // it doubles as the chrome-free patient marker. `as=patient` stays too
+      // so the marker survives even if the token query were rewritten.
       setSearchParams(
-        { c: meta.conversationId, mode: chatMode, ...(inviteToken ? { as: 'patient' } : {}) },
+        {
+          c: meta.conversationId,
+          mode: chatMode,
+          ...(inviteToken ? { invite: inviteToken, as: 'patient' } : {}),
+        },
         { replace: true },
       )
     } catch (e) {
@@ -351,11 +366,22 @@ export default function ChatPage() {
     }
   }
 
-  async function finalizeReport(id: string, asPatient = false) {
+  /** Navigate to the report, carrying the patient/invite markers along. */
+  function reportTarget(id: string): string {
+    const params = new URLSearchParams()
+    if (searchParams.get('as') === 'patient' || inviteToken) params.set('as', 'patient')
+    // The invite token is the report page's credential when nobody signed in.
+    if (inviteToken) params.set('invite', inviteToken)
+    const query = params.toString()
+    return query ? `${routes.report(id)}?${query}` : routes.report(id)
+  }
+
+  async function finalizeReport(id: string) {
     setPreparingReport(true)
     try {
-      await generateReport(id)
-      navigate(asPatient ? `${routes.report(id)}?as=patient` : routes.report(id))
+      if (inviteToken) await generateReport(id, { inviteToken })
+      else await generateReport(id)
+      navigate(reportTarget(id))
     } catch {
       setPreparingReport(false)
     }
@@ -390,6 +416,7 @@ export default function ChatPage() {
           kind: prepared.kind,
           name: prepared.name,
           data: prepared.data,
+          ...(inviteToken ? { inviteToken } : {}),
         })
         setAttachments((prev) => [...prev, result.attachment])
         setPendingFiles((prev) =>
@@ -514,6 +541,7 @@ export default function ChatPage() {
             clientMessageId: clientId,
             ...(speechInput ? { speechInput: true } : {}),
             ...(attachedIds.length ? { attachmentIds: attachedIds } : {}),
+            ...(inviteToken ? { inviteToken } : {}),
           })
           break
         } catch (e) {
@@ -552,12 +580,11 @@ export default function ChatPage() {
       setAwaitingReplyId(result.assistantMessage ? null : result.userMessage.id)
 
       if (result.stage === 'report_ready') {
-        const reportPath = routes.report(conversationId)
-        const asPatient = searchParams.get('as') === 'patient'
+        const target = reportTarget(conversationId)
         if (result.reportReady) {
-          navigate(asPatient ? `${reportPath}?as=patient` : reportPath)
+          navigate(target)
         } else {
-          await finalizeReport(conversationId, asPatient)
+          await finalizeReport(conversationId)
         }
       }
     } catch (e) {
@@ -728,7 +755,8 @@ export default function ChatPage() {
             <CardDescription>
               For an assessment tied to a booked visit, the conversation, its messages, and any report are
               permanently deleted 6 hours after the visit. For an unbooked assessment, the window is 24 hours
-              from creation. You can start a fresh assessment.
+              from creation. You can start a fresh assessment. If a link you were sent does not work, ask your
+              clinic to send a new one.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -848,6 +876,7 @@ export default function ChatPage() {
             key={m.id}
             message={m}
             pending={m.id === awaitingReplyId}
+            inviteToken={inviteToken}
             attachments={attachments.filter(
               // Only attachments bound to THIS message: both ids must exist
               // and match, so an unlinked attachment (null) can never light
@@ -892,24 +921,13 @@ export default function ChatPage() {
             <p className="text-sm text-muted-foreground">
               {preparingReport
                 ? 'The assessment is complete. Preparing your detailed report…'
-                : 'The assessment is complete. You can review the summary or start a new assessment.'}
+                : 'The assessment is complete. Your report is ready to view.'}
             </p>
             <div className="flex flex-wrap justify-center gap-2">
-              <Link
-                to={
-                  isPatient
-                    ? `${routes.report(conversationId ?? '')}?as=patient`
-                    : routes.report(conversationId ?? '')
-                }
-                className={buttonVariants()}
-              >
+              {/* One assessment per link — there is deliberately no "New
+                  assessment" here: a fresh one starts from a new invite. */}
+              <Link to={reportTarget(conversationId ?? '')} className={buttonVariants()}>
                 View report
-              </Link>
-              <Link
-                to={isPatient ? `${routes.chatNew}&as=patient` : routes.chatNew}
-                className={buttonVariants({ variant: 'outline' })}
-              >
-                New assessment
               </Link>
             </div>
           </div>
@@ -1084,11 +1102,14 @@ function MessageBubble({
   message,
   pending,
   attachments,
+  inviteToken,
   onReplay,
 }: {
   message: Message
   pending?: boolean
   attachments?: Attachment[]
+  /** Invite credential so a no-login assessment can sign its thumbnails. */
+  inviteToken?: string
   onReplay?: () => void
 }) {
   const isUser = message.role === 'user'
@@ -1113,7 +1134,7 @@ function MessageBubble({
         {attachments && attachments.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {attachments.map((a) => (
-              <AttachmentThumb key={a.id} attachment={a} />
+              <AttachmentThumb key={a.id} attachment={a} inviteToken={inviteToken} />
             ))}
           </div>
         )}
@@ -1138,13 +1159,17 @@ function MessageBubble({
 }
 
 /** One attachment thumbnail (photo) or file chip (test report), lazily signed. */
-function AttachmentThumb({ attachment }: { attachment: Attachment }) {
+function AttachmentThumb({ attachment, inviteToken }: { attachment: Attachment; inviteToken?: string }) {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     let cancelled = false
-    signAttachment(attachment.storagePath)
+    // Invite mode signs with the link's credential; a session signs with JWT.
+    const signed = inviteToken
+      ? signAttachment(attachment.storagePath, { inviteToken })
+      : signAttachment(attachment.storagePath)
+    signed
       .then((r) => {
         if (!cancelled) setUrl(r.url)
       })
@@ -1154,7 +1179,7 @@ function AttachmentThumb({ attachment }: { attachment: Attachment }) {
     return () => {
       cancelled = true
     }
-  }, [attachment.storagePath])
+  }, [attachment.storagePath, inviteToken])
 
   const label = attachment.kind === 'report' ? 'Test report' : 'Photo'
 

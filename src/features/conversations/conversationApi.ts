@@ -17,13 +17,18 @@ export interface DashboardConversation extends Conversation {
   hasReport: boolean
 }
 
-/** Fetch the signed-in user's unexpired conversations (RLS-enforced). */
+/** Fetch the signed-in user's unexpired conversations (RLS-enforced).
+ *
+ * Invite-linked assessments are excluded: an assessment started from an
+ * emailed link belongs to the patient's visit (its owner may even be the
+ * booking account), never to this account's own list. */
 export async function fetchActiveConversations(userId: string): Promise<Conversation[]> {
   const supabase = getSupabase()
   const { data, error } = await supabase
     .from('conversations')
     .select('*')
     .eq('user_id', userId)
+    .is('appointment_id', null)
     .gt('expires_at', new Date().toISOString())
     .order('created_at', { ascending: false })
 

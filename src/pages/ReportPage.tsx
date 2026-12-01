@@ -34,6 +34,9 @@ export default function ReportPage() {
   // A patient (invite-started) report never offers a route into the
   // organisation's dashboard — see lib/patientAssessment.ts.
   const isPatient = isPatientAssessment(searchParams)
+  // Invite credential from the emailed link: with it the report is read
+  // (and generated) with no account — the token is the capability.
+  const inviteToken = searchParams.get('invite') ?? undefined
   const [loadState, setLoadState] = useState<LoadState>({ kind: 'loading' })
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState<string | null>(null)
@@ -50,13 +53,19 @@ export default function ReportPage() {
     try {
       // Report may already exist (fetch) or not (generate). The server is
       // idempotent, so generate returns the existing one rather than a dupe.
+      // Invite mode passes the link's credential on every call.
       let result: ReportFetched | ReportGenerated
       try {
-        result = await fetchReport(conversationId)
+        result = inviteToken
+          ? await fetchReport(conversationId, { inviteToken })
+          : await fetchReport(conversationId)
       } catch (e) {
         const status = (e as { status?: number })?.status
-        if (status === 404) result = await generateReport(conversationId)
-        else throw e
+        if (status === 404) {
+          result = inviteToken
+            ? await generateReport(conversationId, { inviteToken })
+            : await generateReport(conversationId)
+        } else throw e
       }
       setLoadState({
         kind: 'ready',
@@ -75,7 +84,7 @@ export default function ReportPage() {
       // Release the in-flight guard so a manual Retry can run a fresh load.
       loadingRef.current = false
     }
-  }, [conversationId])
+  }, [conversationId, inviteToken])
 
   useEffect(() => {
     void load()
@@ -86,7 +95,9 @@ export default function ReportPage() {
     setDownloading(true)
     setDownloadError(null)
     try {
-      const { url } = await getPdfSignedUrl(conversationId)
+      const { url } = inviteToken
+        ? await getPdfSignedUrl(conversationId, { inviteToken })
+        : await getPdfSignedUrl(conversationId)
       window.open(url, '_blank', 'noopener,noreferrer')
     } catch (e) {
       setDownloadError(getErrorMessage(e))

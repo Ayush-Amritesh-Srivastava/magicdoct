@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { CalendarClock, Stethoscope } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 import { getErrorMessage } from '@/lib/errors'
 import { routes } from '@/lib/routes'
-import { useAuth } from '@/features/auth/AuthProvider'
 import { fetchInvite, type InvitePreview } from '@/features/appointments/appointmentsApi'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -19,15 +18,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
  * never an email address, address, or phone — and the token itself is a
  * 32-character capability, so a wrong guess just 404s.
  *
- * Starting the assessment does require an account (the assessment is
- * protected data), so the CTA hands off to sign-in/sign-up carrying the
- * invite path in router state and returns here afterwards.
+ * Starting the assessment needs NO sign-in: the invite token travels with
+ * the chat URL and is the credential for the whole assessment (server-side
+ * `requireAuthOrInvite`), so one link runs one assessment in any browser.
  */
 export default function InvitePage() {
   const { token = '' } = useParams()
-  const { session, loading: authLoading } = useAuth()
   const navigate = useNavigate()
-  const location = useLocation()
 
   const [invite, setInvite] = useState<InvitePreview | null>(null)
   const [loading, setLoading] = useState(true)
@@ -61,16 +58,10 @@ export default function InvitePage() {
   }, [token])
 
   function startAssessment() {
-    // Carry the invite token into the chat URL so the conversation is
-    // linked to this appointment (retention: visit + 6h, migration 0006).
-    const chatUrl = `${routes.chatNew}&invite=${encodeURIComponent(token)}`
-    // Signed in already → straight into a fresh assessment.
-    if (session) {
-      navigate(chatUrl)
-      return
-    }
-    // Otherwise hand the invite path to sign-in so we come back here.
-    navigate(routes.signIn, { state: { from: location.pathname } })
+    // Carry the invite token into the chat URL: it links the conversation to
+    // this appointment (retention: visit + 6h, migration 0006) AND is the
+    // credential for the whole assessment — no account, no sign-in.
+    navigate(`${routes.chatNew}&invite=${encodeURIComponent(token)}`)
   }
 
   const when = invite
@@ -133,23 +124,14 @@ export default function InvitePage() {
                 )}
               </div>
 
-              <Button className="w-full" size="lg" onClick={startAssessment} disabled={authLoading}>
-                {session ? 'Start your assessment' : 'Sign in to start your assessment'}
+              <Button className="w-full" size="lg" onClick={startAssessment}>
+                Start your assessment
               </Button>
 
-              {!session && (
-                <p className="text-center text-sm text-muted-foreground">
-                  No account yet?{' '}
-                  <Link
-                    className="font-medium text-primary underline-offset-4 hover:underline"
-                    to={routes.signUp}
-                    state={{ from: location.pathname }}
-                  >
-                    Create one
-                  </Link>{' '}
-                  — it only takes an email and a password.
-                </p>
-              )}
+              <p className="text-center text-sm text-muted-foreground">
+                No account needed — your link opens the assessment directly, and it can only be
+                completed once.
+              </p>
 
               <p className="text-center text-xs text-muted-foreground">
                 Your answers are automatically removed 6 hours after your appointment, so nothing

@@ -2,6 +2,10 @@
  * Typed fetch wrapper for the MagicDoct backend (server/).
  * Every call carries the user's Supabase access token; the server
  * re-verifies it, plus ownership and expiration, on each request.
+ *
+ * Invite-mode calls (an assessment opened from the emailed link, with no
+ * account) instead carry `inviteToken`, which the server treats as the
+ * capability credential for that one assessment.
  */
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ''
@@ -25,12 +29,15 @@ interface ApiErrorBody {
 export interface ApiOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
   body?: unknown
+  /** Supabase access token — '' for invite-mode calls (no session). */
   token: string
+  /** Invite capability from the emailed link; sent as `x-invite-token`. */
+  inviteToken?: string
   signal?: AbortSignal
 }
 
 export async function apiFetch<T>(path: string, options: ApiOptions): Promise<T> {
-  const { method = 'GET', body, token, signal } = options
+  const { method = 'GET', body, token, inviteToken, signal } = options
 
   let response: Response
   try {
@@ -41,6 +48,7 @@ export async function apiFetch<T>(path: string, options: ApiOptions): Promise<T>
         // Public endpoints (invite preview) pass no token — don't send an
         // empty Bearer header, some proxies reject it.
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(inviteToken ? { 'x-invite-token': inviteToken } : {}),
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,

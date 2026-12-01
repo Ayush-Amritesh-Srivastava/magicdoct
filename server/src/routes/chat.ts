@@ -1,12 +1,13 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { config } from '../config.js'
-import { requireAuth } from '../middleware/auth.js'
+import { requireAuthOrInvite } from '../middleware/auth.js'
 import { rateLimit } from '../middleware/rateLimit.js'
 import { validateBody } from '../middleware/validate.js'
 import { getSupabaseAdmin } from '../lib/supabaseAdmin.js'
 import { errors } from '../lib/errors.js'
 import { logger } from '../lib/logger.js'
+import { INVITE_TOKEN_RE, getConversationForInvite, resolveAppointmentForInvite } from '../lib/inviteAccess.js'
 import { isGroqConfigured } from '../ai/groq.js'
 import { runChatTurn } from '../ai/turn.js'
 import { buildChatMessages, applySafetyToState, initialAssessmentState, languageFromState, resolveInterviewConclusion, resolveTranscriptCorrection } from '../ai/interview.js'
@@ -16,7 +17,6 @@ import { screenForRedFlags, combineUrgency } from '../ai/safety.js'
 import { generateAndStoreReport } from '../services/reportGenerate.js'
 import { withTurnLock } from '../lib/turnLock.js'
 import * as db from '../db/conversations.js'
-import { INVITE_TOKEN_RE } from './appointments.js'
 
 export const chatRouter = Router()
 
@@ -92,12 +92,11 @@ const startConversationSchema = z
  */
 chatRouter.post(
   '/chat/message',
-  requireAuth,
+  requireAuthOrInvite,
   rateLimit(),
   validateBody(sendMessageSchema),
   async (req, res, next) => {
     try {
-      const userId = req.user!.id
       const { conversationId, content: sentText, clientMessageId, attachmentIds, speechInput } =
         req.body as z.infer<typeof sendMessageSchema>
       const supabase = getSupabaseAdmin()
@@ -107,9 +106,14 @@ chatRouter.post(
       // Serialize turns per conversation: a retry racing an in-flight turn
       // would otherwise start a second one and produce two replies.
       const body = await withTurnLock(conversationId, async () => {
-        // Ownership + fixed expiry (server clock), read inside the lock so
-        // stage/ownership can't go stale behind a running turn.
-        const conversation = await db.getOwnedUnexpiredConversation(supabase, userId, conversationId)
+        // Access + fixed expiry (server clock), read inside the lock so
+        // stage/ownership can't go stale behind a running turn. Invite mode
+        // proves access through the appointment chain instead of a session;
+        // either way the conversation's owner is who we act as.
+        const conversation = req.inviteToken
+          ? await getConversationForInvite(supabase, req.inviteToken, conversationId)
+          : await db.getOwnedUnexpiredConversation(supabase, req.user!.id, conversationId)
+        const userId = conversation.user_id
         const completed =
           conversation.current_stage === 'report_ready' || conversation.status === 'completed'
 
@@ -365,31 +369,41 @@ chatRouter.post(
 /** POST /api/chat/conversation — resume in-progress, or start after a language choice. */
 chatRouter.post(
   '/chat/conversation',
-  requireAuth,
+  requireAuthOrInvite,
   validateBody(startConversationSchema),
   async (req, res, next) => {
     try {
-      const userId = req.user!.id
       const supabase = getSupabaseAdmin()
-      const { language, forceNew, voiceGender, inviteToken } = req.body as z.infer<
+      const { language, forceNew, voiceGender } = req.body as z.infer<
         typeof startConversationSchema
       >
+      const inviteToken = req.inviteToken
 
-      // Serialize start/resume per user: the same invite link opened in
-      // several tabs races the "does one already exist?" check, and without
-      // this lock each tab would create its own in-progress assessment.
-      const body = await withTurnLock(`user:${userId}`, async () => {
+      // Resolve the appointment BEFORE locking, so the lock can be keyed on
+      // it: one invite link → ONE assessment across every browser, tab, and
+      // account that opens it. A dead token is a dead link (404) — never a
+      // silent fallback to some unrelated assessment.
+      const appointment = inviteToken
+        ? await resolveAppointmentForInvite(supabase, inviteToken)
+        : null
+      if (inviteToken && !appointment) throw errors.notFound('assessment')
+
+      // Serialize start/resume per assessment: the same invite link opened
+      // in several tabs races the "does one already exist?" check, and
+      // without this lock each tab would create its own assessment.
+      const lockKey = appointment ? `appointment:${appointment.id}` : `user:${req.user!.id}`
+      const body = await withTurnLock(lockKey, async () => {
         // One invite link → ONE assessment (whatever tab gets here first):
-        // resolve the appointment, then reuse any conversation already
-        // linked to it — in progress OR completed. A patient who already
-        // submitted cannot submit again through the same link.
-        const appointmentId = inviteToken
-          ? await resolveAppointmentForInvite(supabase, inviteToken)
-          : null
-        if (appointmentId) {
-          const linked = await findLinkedConversation(supabase, userId, appointmentId)
+        // reuse any conversation already linked to this appointment — in
+        // progress OR completed. A patient who already submitted cannot
+        // submit again through the same link.
+        if (appointment) {
+          const linked = await findLinkedConversation(supabase, appointment.id)
           if (linked) {
-            logger.info('invite_conversation_reused', { userId, appointmentId, conversationId: linked.id })
+            logger.info('invite_conversation_reused', {
+              appointmentId: appointment.id,
+              conversationId: linked.id,
+            })
             return {
               conversationId: linked.id,
               createdAt: linked.created_at,
@@ -400,22 +414,40 @@ chatRouter.post(
           }
         }
 
+        // Owner of a NEW invite assessment: the signed-in account when there
+        // is one, otherwise the practice that booked the visit — the patient
+        // never needs an account. Invite-linked rows are excluded from the
+        // dashboard's assessment list either way, so patient data stays out
+        // of the organisation's own list.
+        const ownerUserId = req.user?.id ?? appointment?.user_id ?? null
+        if (!ownerUserId) throw errors.unauthorized()
+
         // Explicit new assessment only after the user picked a language.
         if (forceNew) {
           if (!language) throw errors.validation('Choose a language to start a new assessment.')
 
-          // Daily cap: at most N new assessments per account, 12am to 12am (app tz).
-          const sinceIso = startOfDailyWindow(new Date(), config.dailyAssessment.utcOffsetMinutes)
-          const createdToday = await db.countConversationsSince(supabase, userId, sinceIso)
-          if (createdToday >= config.dailyAssessment.limit) {
-            logger.info('daily_assessment_limit_hit', { userId, createdToday })
-            throw errors.dailyLimit()
+          // Daily cap: at most N new assessments per account, 12am to 12am
+          // (app tz). Regular account assessments only — an invite is bound
+          // to one appointment and must never be blocked by the booking
+          // account's quota (the practice would cap every patient it books).
+          if (!appointment) {
+            const sinceIso = startOfDailyWindow(new Date(), config.dailyAssessment.utcOffsetMinutes)
+            const createdToday = await db.countConversationsSince(supabase, ownerUserId, sinceIso)
+            if (createdToday >= config.dailyAssessment.limit) {
+              logger.info('daily_assessment_limit_hit', { userId: ownerUserId, createdToday })
+              throw errors.dailyLimit()
+            }
           }
 
           // Invite link → link the conversation to its appointment so the DB
-          // sets the deadline to visit + 6h (migration 0006). A bad token must
-          // never block the assessment: we fall back to the standard window.
-          return await createWithOpening(supabase, userId, language, voiceGender, appointmentId)
+          // sets the deadline to visit + 6h (migration 0006).
+          return await createWithOpening(
+            supabase,
+            ownerUserId,
+            language,
+            voiceGender,
+            appointment?.id ?? null,
+          )
         }
 
         // Invite link with no assessment yet → the language picker, never an
@@ -425,7 +457,7 @@ chatRouter.post(
         }
 
         // Never auto-create. Resume an in-progress interview if there is one.
-        const interview = await db.getLatestActiveInterview(supabase, userId)
+        const interview = await db.getLatestActiveInterview(supabase, ownerUserId)
         if (interview) {
           return {
             conversationId: interview.id,
@@ -437,7 +469,7 @@ chatRouter.post(
         }
 
         // A completed assessment still exists — do not spawn a new one.
-        const latest = await db.getLatestUnexpiredConversation(supabase, userId)
+        const latest = await db.getLatestUnexpiredConversation(supabase, ownerUserId)
         if (latest) {
           return {
             conversationId: latest.id,
@@ -459,22 +491,24 @@ chatRouter.post(
 )
 
 /**
- * The conversation already linked to this appointment for this patient —
- * the single assessment an invite link may ever start. Returns the newest
- * one (there should be at most one; the per-user lock keeps it that way).
+ * The conversation already linked to this appointment — the single
+ * assessment an invite link may ever start. Returns the newest one (there
+ * should be at most one; the appointment-keyed lock keeps it that way).
+ *
+ * Deliberately NOT filtered by user id: the conversation may belong to the
+ * patient's own account (they were signed in) or to the booking practice
+ * (they were not) — the appointment is the only authority for "which one".
  * Expired rows are returned too: the client's transcript fetch then reports
  * 410 instead of letting a stale link start over.
  */
 async function findLinkedConversation(
   supabase: ReturnType<typeof getSupabaseAdmin>,
-  userId: string,
   appointmentId: string,
 ): Promise<{ id: string; created_at: string; expires_at: string } | null> {
   try {
     const { data, error } = await supabase
       .from('conversations')
       .select('id, created_at, expires_at')
-      .eq('user_id', userId)
       .eq('appointment_id', appointmentId)
       .order('created_at', { ascending: false })
       .limit(1)
@@ -486,38 +520,6 @@ async function findLinkedConversation(
     return (data as { id: string; created_at: string; expires_at: string } | null) ?? null
   } catch (e) {
     logger.warn('linked_conversation_lookup_failed', {
-      reason: e instanceof Error ? e.message : 'unknown',
-    })
-    return null
-  }
-}
-
-/**
- * Map an invite token to its appointment id for retention linking.
- * Returns null (never throws) when the token is unknown — the assessment
- * itself must not fail because of a stale link.
- *
- * Deliberately NOT filtered by userId: the appointment belongs to the
- * practice, while this conversation belongs to the patient. The 32-char
- * random token is the capability that ties them together.
- */
-async function resolveAppointmentForInvite(
-  supabase: ReturnType<typeof getSupabaseAdmin>,
-  inviteToken: string,
-): Promise<string | null> {
-  try {
-    const { data, error } = await supabase
-      .from('appointments')
-      .select('id')
-      .eq('invite_token', inviteToken)
-      .maybeSingle()
-    if (error) {
-      logger.warn('invite_link_lookup_failed', { reason: error.message })
-      return null
-    }
-    return (data as { id: string } | null)?.id ?? null
-  } catch (e) {
-    logger.warn('invite_link_lookup_failed', {
       reason: e instanceof Error ? e.message : 'unknown',
     })
     return null
@@ -559,16 +561,19 @@ async function createWithOpening(
 }
 
 /** GET /api/chat/conversation/:id/messages — restore transcript. */
-chatRouter.get('/chat/conversation/:id/messages', requireAuth, async (req, res, next) => {
+chatRouter.get('/chat/conversation/:id/messages', requireAuthOrInvite, async (req, res, next) => {
   try {
-    const userId = req.user!.id
     const rawId = req.params.id
     const conversationId = Array.isArray(rawId) ? rawId[0] : rawId
     if (!conversationId || !/^[0-9a-f-]{36}$/i.test(conversationId)) throw errors.notFound('assessment')
 
     const supabase = getSupabaseAdmin()
-    const conversation = await db.getOwnedUnexpiredConversation(supabase, userId, conversationId)
-    const messages = await db.listMessages(supabase, userId, conversationId)
+    // Invite mode proves access through the appointment chain (404 for a
+    // dead/foreign token, 410 past retention); a session reads its own row.
+    const conversation = req.inviteToken
+      ? await getConversationForInvite(supabase, req.inviteToken, conversationId)
+      : await db.getOwnedUnexpiredConversation(supabase, req.user!.id, conversationId)
+    const messages = await db.listMessagesForConversation(supabase, conversationId)
 
     res.json({
       conversationId,

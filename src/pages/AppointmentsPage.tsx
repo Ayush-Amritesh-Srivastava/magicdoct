@@ -44,32 +44,27 @@ const selectClassName =
  * The assessment itself: for a booked visit it is retained for 6 hours after
  * the visit (24 hours for unbooked assessments), then removed.
  *
- * Either the doctor's published slot (`scheduledDate` + `slot`) or a raw
- * datetime (`scheduledFor`) satisfies the schema — the slot path is the
- * normal one once availability is configured.
+ * A booking is ALWAYS a date + one of the doctor's published time slots —
+ * no free-form time input: patients inside one slot are seen in booking
+ * order (priority #1, #2, …), which is exactly what the slot picker and the
+ * `#N of M` badges show.
  */
-const bookingSchema = z
-  .object({
-    patientName: z.string().trim().min(1, 'Enter the patient name.').max(120),
-    patientEmail: z
-      .string()
-      .trim()
-      .min(1, 'Enter the patient email.')
-      .email('Enter a valid email address.')
-      .max(254),
-    scheduledFor: z.string().optional(),
-    scheduledDate: z.string().optional(),
-    slot: z.string().optional(),
-    reason: z.string().trim().max(500, 'Keep the reason to 500 characters.'),
-    /** The doctor the patient is seeing; '' means "no selection". */
-    doctorId: z.string().trim(),
-  })
-  .refine(
-    (v) =>
-      (v.scheduledDate && v.slot) ||
-      (v.scheduledFor && !Number.isNaN(Date.parse(v.scheduledFor))),
-    { message: 'Pick a date and a time slot.', path: ['scheduledDate'] },
-  )
+const bookingSchema = z.object({
+  patientName: z.string().trim().min(1, 'Enter the patient name.').max(120),
+  patientEmail: z
+    .string()
+    .trim()
+    .min(1, 'Enter the patient email.')
+    .email('Enter a valid email address.')
+    .max(254),
+  /** Calendar date of the visit, `YYYY-MM-DD`. */
+  scheduledDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a visit date.'),
+  /** One of the doctor's published slots for that weekday, `HH:mm`. */
+  slot: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Pick a time slot for that date.'),
+  reason: z.string().trim().max(500, 'Keep the reason to 500 characters.'),
+  /** The doctor the patient is seeing; '' means "no selection". */
+  doctorId: z.string().trim(),
+})
 
 type BookingForm = z.infer<typeof bookingSchema>
 
@@ -77,7 +72,6 @@ function defaultValues(): BookingForm {
   return {
     patientName: '',
     patientEmail: '',
-    scheduledFor: '',
     scheduledDate: '',
     slot: '',
     reason: '',
@@ -145,13 +139,17 @@ export default function AppointmentsPage() {
     [doctors, values.doctorId],
   )
   /**
-   * Slot mode when the selected doctor has published availability — the
-   * form then collects date + day + time slot instead of a raw datetime.
+   * Time slots for the chosen date — the selected doctor's published
+   * availability for that weekday (null = no date chosen, or none that day).
+   * The form is ALWAYS date + slot: there is no free-form time input.
    */
-  const usesSlots = Boolean(selectedDoctor?.availability && Object.keys(selectedDoctor.availability).length)
   const daySlots = values.scheduledDate ? slotsForDate(selectedDoctor?.availability, values.scheduledDate) : null
   const dayKey: DayKey | null = values.scheduledDate ? weekdayKey(values.scheduledDate) : null
   const dayLabel = dayKey ? DAY_LABELS[dayKey] : null
+  /** True when a doctor is selected but has published no days/slots at all. */
+  const doctorHasNoSlots = Boolean(
+    selectedDoctor && !(selectedDoctor.availability && Object.keys(selectedDoctor.availability).length),
+  )
   /** Earliest selectable date — derived from the captured `now`. */
   const todayIso = new Date(now).toISOString().slice(0, 10)
 
@@ -225,10 +223,10 @@ export default function AppointmentsPage() {
       const input: AppointmentInput = {
         patientName: parsed.data.patientName,
         patientEmail: parsed.data.patientEmail,
-        // Slot path when the doctor has availability, raw instant otherwise.
-        ...(parsed.data.scheduledDate && parsed.data.slot
-          ? { scheduledDate: parsed.data.scheduledDate, slot: parsed.data.slot }
-          : { scheduledFor: new Date(parsed.data.scheduledFor!).toISOString() }),
+        // Always a date + one published slot — the server derives the instant
+        // in the practice's timezone and numbers patients within the slot.
+        scheduledDate: parsed.data.scheduledDate,
+        slot: parsed.data.slot,
         ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
         ...(parsed.data.doctorId ? { doctorId: parsed.data.doctorId } : {}),
       }
@@ -394,89 +392,88 @@ export default function AppointmentsPage() {
             </Field>
 
             <Field
-              id="scheduledFor"
-              label={usesSlots ? 'Visit date' : 'Date and time'}
-              error={fieldErrors.scheduledDate ?? fieldErrors.scheduledFor}
+              id="scheduledDate"
+              label="Visit date"
+              error={fieldErrors.scheduledDate}
               hint={
-                usesSlots
-                  ? dayLabel
-                    ? `A ${dayLabel} — pick one of the doctor's time slots below.`
-                    : 'Pick a date to see the time slots for that day.'
-                  : timeZone
-                    ? `Shown in ${timeZone}.`
-                    : undefined
+                dayLabel
+                  ? `A ${dayLabel} — pick one of the doctor's time slots below.`
+                  : 'Pick a date to see the time slots for that day.'
               }
               className="sm:col-span-2"
             >
-              {usesSlots ? (
-                <Input
-                  id="scheduledDate"
-                  name="scheduledDate"
-                  type="date"
-                  value={values.scheduledDate}
-                  min={todayIso}
-                  onChange={(e) => {
-                    set('scheduledDate', e.target.value)
-                    // The old slot may not exist on the new day.
-                    set('slot', '')
-                  }}
-                  aria-invalid={Boolean(fieldErrors.scheduledDate)}
-                  aria-describedby={fieldErrors.scheduledDate ? 'scheduledDate-error' : undefined}
-                />
-              ) : (
-                <Input
-                  id="scheduledFor"
-                  name="scheduledFor"
-                  type="datetime-local"
-                  value={values.scheduledFor}
-                  onChange={(e) => set('scheduledFor', e.target.value)}
-                  aria-invalid={Boolean(fieldErrors.scheduledFor)}
-                  aria-describedby={fieldErrors.scheduledFor ? 'scheduledFor-error' : undefined}
-                />
-              )}
+              <Input
+                id="scheduledDate"
+                name="scheduledDate"
+                type="date"
+                value={values.scheduledDate}
+                min={todayIso}
+                onChange={(e) => {
+                  set('scheduledDate', e.target.value)
+                  // The old slot may not exist on the new day.
+                  set('slot', '')
+                }}
+                aria-invalid={Boolean(fieldErrors.scheduledDate)}
+                aria-describedby={fieldErrors.scheduledDate ? 'scheduledDate-error' : undefined}
+              />
             </Field>
 
             {/* Time slots for the chosen date — the doctor's published
-                availability for that weekday (HH:mm buttons, no free text). */}
-            {usesSlots && values.scheduledDate && (
-              <Field
-                id="slot"
-                label="Time slot"
-                error={fieldErrors.slot}
-                required={false}
-                hint="Appointments in a slot are seen in booking order — priority #1 first."
-                className="sm:col-span-2"
-              >
-                {daySlots === null ? (
-                  <p className="text-sm text-muted-foreground">
-                    {selectedDoctor?.name ?? 'This doctor'} does not see patients on {dayLabel ?? 'that day'}.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Time slots">
-                    {daySlots.map((s) => {
-                      const active = values.slot === s
-                      return (
-                        <button
-                          key={s}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => set('slot', s)}
-                          className={
-                            'rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ' +
-                            (active
-                              ? 'border-primary bg-primary text-primary-foreground'
-                              : 'border-input bg-card text-foreground hover:bg-muted/60')
-                          }
-                        >
-                          {s}
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-              </Field>
-            )}
+                availability for that weekday (HH:mm buttons, no free text).
+                Always rendered: when no slot can be picked yet it says
+                exactly why and where to fix it, instead of silently falling
+                back to a raw time input. */}
+            <Field
+              id="slot"
+              label="Time slot"
+              error={fieldErrors.slot}
+              hint="Appointments in a slot are seen in booking order — priority #1 first."
+              className="sm:col-span-2"
+            >
+              {doctors.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Add a doctor first — Settings → Doctors, with their working days and time
+                  slots.
+                </p>
+              ) : doctorHasNoSlots ? (
+                <p className="text-sm text-muted-foreground">
+                  {selectedDoctor?.name ?? 'This doctor'} hasn&apos;t published time slots yet —
+                  add working days and slots under Settings → Availability.
+                </p>
+              ) : !values.scheduledDate ? (
+                <p className="text-sm text-muted-foreground">
+                  Pick a visit date to see its time slots.
+                </p>
+              ) : daySlots === null ? (
+                <p className="text-sm text-muted-foreground">
+                  {selectedDoctor?.name ?? 'This doctor'} does not see patients on{' '}
+                  {dayLabel ?? 'that day'}.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Time slots">
+                  {daySlots.map((s) => {
+                    const active = values.slot === s
+                    return (
+                      <button
+                        key={s}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => set('slot', s)}
+                        className={
+                          'rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ' +
+                          (active
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-input bg-card text-foreground hover:bg-muted/60')
+                        }
+                      >
+                        {s}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </Field>
 
             {/* Doctor selector — only when the organisation has doctors
                 (an un-migrated deployment has none and books without one). */}

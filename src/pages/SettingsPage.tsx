@@ -267,6 +267,13 @@ function DoctorsCard() {
                       </Button>
                     </div>
 
+                    {/* What patients can book with this doctor — the same
+                        days/slots the booking form offers, editable from the
+                        Availability button above. */}
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {availabilitySummary(d.availability)}
+                    </p>
+
                     {editingId === d.id && (
                       <AvailabilityEditor
                         doctor={d}
@@ -320,6 +327,22 @@ function DoctorsCard() {
       </CardContent>
     </Card>
   )
+}
+
+/**
+ * One line per doctor: the days and time slots patients can actually pick
+ * while booking. It answers "is any availability configured?" straight from
+ * the list — no need to open the editor — and the row's Availability button
+ * is the edit path for it.
+ */
+function availabilitySummary(availability: DoctorAvailability | undefined): string {
+  const days = DAY_KEYS.filter((day) => (availability?.[day]?.length ?? 0) > 0)
+  if (!days.length) {
+    return 'No working days or time slots yet — patients cannot pick a visit time.'
+  }
+  return days
+    .map((day) => `${DAY_LABELS[day]}: ${(availability?.[day] ?? []).join(', ')}`)
+    .join('  ·  ')
 }
 
 /**

@@ -159,7 +159,9 @@ export interface ConversationSummary {
   hasReport: boolean
 }
 
-/** Summaries for the dashboard. Expired rows are filtered out. */
+/** Summaries for the dashboard. Expired rows are filtered out, and so are
+ * invite-linked assessments: those belong to a patient's emailed link (their
+ * owner may be the booking account), never to this account's own list. */
 export async function listActiveConversations(
   supabase: SupabaseClient,
   userId: string,
@@ -169,6 +171,7 @@ export async function listActiveConversations(
       .from('conversations')
       .select('id, created_at, expires_at, last_activity_at, status, current_stage')
       .eq('user_id', userId)
+      .is('appointment_id', null)
       .gt('expires_at', new Date().toISOString())
       .order('created_at', { ascending: false }),
     supabase.from('reports').select('conversation_id').eq('user_id', userId),
@@ -195,6 +198,27 @@ export async function listMessages(
     .select()
     .eq('conversation_id', conversationId)
     .eq('user_id', userId)
+    .gt('expires_at', new Date().toISOString())
+    .order('sequence_number', { ascending: true })
+  if (error) throw errors.internal()
+  return (data ?? []) as MessageRow[]
+}
+
+/**
+ * Ordered messages of a conversation by `conversation_id` ALONE — for
+ * callers that already proved access through the appointment chain (the
+ * invite token or a doctor's own appointment), where the patient's user id
+ * is irrelevant and must not be part of the query. Still unexpired-only:
+ * the retention deadline applies to every reader.
+ */
+export async function listMessagesForConversation(
+  supabase: SupabaseClient,
+  conversationId: string,
+): Promise<MessageRow[]> {
+  const { data, error } = await supabase
+    .from('messages')
+    .select()
+    .eq('conversation_id', conversationId)
     .gt('expires_at', new Date().toISOString())
     .order('sequence_number', { ascending: true })
   if (error) throw errors.internal()

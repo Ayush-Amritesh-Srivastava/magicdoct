@@ -9,6 +9,7 @@ import { errors } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { config } from '../config.js';
 import { isSmtpConfigured, renderAssessmentInvite } from '../lib/email.js';
+import { INVITE_TOKEN_RE } from '../lib/inviteAccess.js';
 import { isMissingColumn, isMissingTable } from './account.js';
 import {
   appointmentRetentionCutoff,
@@ -24,7 +25,7 @@ import {
 export const appointmentsRouter = Router();
 
 /** Matches the CHECK constraint in migration 0005. Exported for tests. */
-export const INVITE_TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
+export { INVITE_TOKEN_RE };
 
 interface AppointmentRow {
   id: string;

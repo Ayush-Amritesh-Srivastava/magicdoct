@@ -40,11 +40,25 @@ async function requireToken(): Promise<string> {
   return token
 }
 
+/**
+ * Credentials for one call: the session token normally — or, when an invite
+ * token is present, no session at all (the emailed link is the credential,
+ * so the patient can read their own report without an account).
+ */
+async function credentials(inviteToken?: string): Promise<{ token: string; inviteToken?: string }> {
+  if (inviteToken) return { token: '', inviteToken }
+  return { token: await requireToken() }
+}
+
 /** Fetch an existing report for a conversation the user owns (owner + unexpired). */
-export async function fetchReport(conversationId: string): Promise<ReportFetched> {
+export async function fetchReport(
+  conversationId: string,
+  opts?: { inviteToken?: string },
+): Promise<ReportFetched> {
+  const auth = await credentials(opts?.inviteToken)
   return apiFetch<ReportFetched>(`/api/report/${encodeURIComponent(conversationId)}`, {
     method: 'GET',
-    token: await requireToken(),
+    ...auth,
   })
 }
 
@@ -52,11 +66,15 @@ export async function fetchReport(conversationId: string): Promise<ReportFetched
  * Generate the structured report for a conversation. Idempotent on the server:
  * if a report already exists for the conversation, the existing one is returned.
  */
-export async function generateReport(conversationId: string): Promise<ReportGenerated> {
+export async function generateReport(
+  conversationId: string,
+  opts?: { inviteToken?: string },
+): Promise<ReportGenerated> {
+  const auth = await credentials(opts?.inviteToken)
   return apiFetch<ReportGenerated>('/api/report/generate', {
     method: 'POST',
     body: { conversationId },
-    token: await requireToken(),
+    ...auth,
   })
 }
 
@@ -64,9 +82,13 @@ export async function generateReport(conversationId: string): Promise<ReportGene
  * Get a short-lived signed URL for the authorized PDF download. The URL's
  * validity never extends past the retention window (capped server-side).
  */
-export async function getPdfSignedUrl(conversationId: string): Promise<PdfSignedUrl> {
+export async function getPdfSignedUrl(
+  conversationId: string,
+  opts?: { inviteToken?: string },
+): Promise<PdfSignedUrl> {
+  const auth = await credentials(opts?.inviteToken)
   return apiFetch<PdfSignedUrl>(`/api/report/${encodeURIComponent(conversationId)}/pdf`, {
     method: 'GET',
-    token: await requireToken(),
+    ...auth,
   })
 }

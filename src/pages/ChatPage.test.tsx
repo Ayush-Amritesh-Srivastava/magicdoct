@@ -22,7 +22,15 @@ vi.mock('@/features/report/reportApi', () => ({
 
 // Stable identities: a fresh object per call would change `user` on every
 // render, retriggering ChatPage's load effect in an infinite loop.
-const mockAuth = {
+// Nullable on purpose: the invite tests below sign the account out to prove
+// an emailed link runs the assessment with no session at all.
+const mockAuth: {
+  user: { id: string; email: string } | null
+  session: { access_token: string } | null
+  loading: boolean
+  configured: boolean
+  signOut: ReturnType<typeof vi.fn>
+} = {
   user: { id: 'user-1', email: 'a@b.com' },
   session: { access_token: 't' },
   loading: false,
@@ -74,6 +82,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   // Chat mode/language persist across renders — reset so tests are hermetic.
   window.localStorage.clear()
+  // Signed-in by default; the no-login invite test opts out and restores it.
+  mockAuth.user = { id: 'user-1', email: 'a@b.com' }
+  mockAuth.session = { access_token: 't' }
   mockStartOrResume.mockResolvedValue({
     conversationId: 'c-1',
     createdAt: new Date().toISOString(),
@@ -355,6 +366,22 @@ describe('ChatPage', () => {
     await waitFor(() => expect(mockStartOrResume).toHaveBeenCalledWith({ inviteToken: 'tok-1' }))
     await waitFor(() => expect(screen.getByText(/choose your language/i)).toBeInTheDocument())
     expect(mockFetchTranscript).not.toHaveBeenCalled()
+  })
+
+  it('runs the invite assessment with no signed-in account — the link is the credential', async () => {
+    // The patient opened the emailed link in a browser where nobody has ever
+    // signed in: the invite token alone must carry the whole assessment
+    // (start, transcript, messages) — no session, no sign-in prompt.
+    mockAuth.user = null
+    mockAuth.session = null
+
+    renderChat('/chat?new=1&invite=tok-1')
+
+    await waitFor(() => expect(mockStartOrResume).toHaveBeenCalledWith({ inviteToken: 'tok-1' }))
+    await waitFor(() => expect(screen.getByText('Hello, how can I help?')).toBeInTheDocument())
+    // The transcript is fetched with the same credential, not a JWT.
+    expect(mockFetchTranscript).toHaveBeenCalledWith('c-1', { inviteToken: 'tok-1' })
+    expect(screen.queryByText(/sign in/i)).not.toBeInTheDocument()
   })
 
   it('starts the assessment in the chosen language after the picker', async () => {

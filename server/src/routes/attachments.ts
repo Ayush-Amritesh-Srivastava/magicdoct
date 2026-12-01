@@ -1,11 +1,12 @@
-import { Router } from 'express'
+import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { config } from '../config.js'
-import { requireAuth } from '../middleware/auth.js'
+import { requireAuthOrInvite } from '../middleware/auth.js'
 import { rateLimit } from '../middleware/rateLimit.js'
 import { validateBody } from '../middleware/validate.js'
 import { getSupabaseAdmin } from '../lib/supabaseAdmin.js'
 import { errors } from '../lib/errors.js'
+import { getConversationForInvite } from '../lib/inviteAccess.js'
 import * as db from '../db/conversations.js'
 import {
   storeAttachment,
@@ -23,6 +24,23 @@ export const attachmentsRouter = Router()
  * message quota.
  */
 const uploadLimiter = rateLimit(20, config.rateLimit.windowMs)
+
+/**
+ * Access for one attachment request: the conversation this caller may act
+ * on, resolved through the invite token (patient, no sign-in) or the
+ * session's own user id. Either way the conversation's owner is who we act
+ * as — that keeps storage paths and state writes on the owner's rows.
+ */
+async function conversationForRequest(
+  req: Request,
+  conversationId: string,
+) {
+  const supabase = getSupabaseAdmin()
+  const conversation = req.inviteToken
+    ? await getConversationForInvite(supabase, req.inviteToken, conversationId)
+    : await db.getOwnedUnexpiredConversation(supabase, req.user!.id, conversationId)
+  return { supabase, conversation }
+}
 
 const uploadSchema = z.object({
   conversationId: z.string().uuid(),
@@ -45,20 +63,19 @@ const uploadSchema = z.object({
  */
 attachmentsRouter.post(
   '/chat/attachment',
-  requireAuth,
+  requireAuthOrInvite,
   uploadLimiter,
   validateBody(uploadSchema),
   async (req, res, next) => {
     try {
-      const userId = req.user!.id
       const { conversationId, kind, name, data } = req.body as z.infer<typeof uploadSchema>
-      const supabase = getSupabaseAdmin()
 
       if (!config.supabase.configured) throw errors.upstream('The database')
 
-      // Ownership + fixed expiry (server clock). Only in-progress assessments
+      // Access + fixed expiry (server clock). Only in-progress assessments
       // accept new attachments.
-      const conversation = await db.getOwnedUnexpiredConversation(supabase, userId, conversationId)
+      const { supabase, conversation } = await conversationForRequest(req, conversationId)
+      const userId = conversation.user_id
       if (conversation.current_stage === 'report_ready' || conversation.status === 'completed') {
         throw errors.validation('This assessment is already complete. Start a new one to upload more.')
       }
@@ -88,21 +105,24 @@ const signSchema = z.object({ storagePath: z.string().min(1).max(500) })
  */
 attachmentsRouter.post(
   '/chat/attachment/sign',
-  requireAuth,
+  requireAuthOrInvite,
   validateBody(signSchema),
   async (req, res, next) => {
     try {
-      const userId = req.user!.id
       const { storagePath } = req.body as z.infer<typeof signSchema>
-      const supabase = getSupabaseAdmin()
 
-      // Path must be exactly {userId}/{conversationId}/{file} for this user.
+      // Path must be exactly {owner}/{conversationId}/{file}. The folder is
+      // the CONVERSATION OWNER's id (invite mode has no session, so the
+      // owner comes from the conversation itself).
       const parts = storagePath.split('/')
-      if (parts.length !== 3 || parts[0] !== userId) throw errors.notFound('attachment')
+      if (parts.length !== 3 || !/^[0-9a-f-]{36}$/i.test(parts[1] ?? '')) {
+        throw errors.notFound('attachment')
+      }
       const conversationId = parts[1]
-      if (!/^[0-9a-f-]{36}$/i.test(conversationId)) throw errors.notFound('attachment')
 
-      const conversation = await db.getOwnedUnexpiredConversation(supabase, userId, conversationId)
+      const { supabase, conversation } = await conversationForRequest(req, conversationId)
+      if (parts[0] !== conversation.user_id) throw errors.notFound('attachment')
+
       const state = (conversation.assessment_state ?? {}) as AssessmentState
       const exists = Array.isArray(state.attachments) && state.attachments.some((a) => a.storagePath === storagePath)
       if (!exists) throw errors.notFound('attachment')
