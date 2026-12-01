@@ -120,7 +120,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <button
             type="button"
             onClick={() => void onSignOut()}
-            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'w-full justify-start')}
+            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'bg-card/50', 'w-full justify-start')}
           >
             <LogOut className="size-4" aria-hidden="true" />
             Sign out
@@ -157,7 +157,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => void onSignOut()}
-                  className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'w-full justify-start')}
+                  className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'bg-card/50', 'w-full justify-start')}
                 >
                   <LogOut className="size-4" aria-hidden="true" />
                   Sign out
@@ -186,7 +186,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 html.setAttribute('data-theme', theme === 'dark' ? 'light' : 'dark')
               }}
               aria-label={document.documentElement.dataset.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'w-full justify-start')}
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'bg-card/50', 'w-full justify-start')}
             >
               <svg
                 xmlns="http://www.w3.org/2000/svg"
