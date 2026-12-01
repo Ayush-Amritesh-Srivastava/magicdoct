@@ -122,3 +122,16 @@
     }
   }
 }
+
+/* Dark mode when html has data-theme="dark" */
+html[data-theme="dark"] {
+  --color-background: oklch(0.1 0.02 250);
+  --color-foreground: oklch(0.9 0.02 254);
+  --color-card: oklch(0.2 0.02 254);
+  --color-card-foreground: oklch(0.9 0.02 254);
+  --color-muted: oklch(0.5 0.02 255);
+  --color-muted-foreground: oklh(0.8 0.03 255);
+  --color-border: oklch(0.5 0.02 255);
+}
+
+/* Keep existing light mode defaults when no data-theme set */
