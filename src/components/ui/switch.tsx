@@ -1,76 +1,125 @@
 import * as React from "react"
 import { cn } from "@/lib/cn"
 
-export interface SwitchProps
-  extends React.InputHTMLAttributes<HTMLInputElement> {
-  /** Label text shown when switch is off */
-  offLabel?: React.ReactNode
-  /** Label text shown when switch is on */
-  onLabel?: React.ReactNode
-  /** Whether the switch is checked (on) */
+/** Read the current theme straight off <html data-theme>. */
+function readTheme(): boolean {
+  if (typeof document === "undefined") return false
+  return document.documentElement.getAttribute("data-theme") === "dark"
+}
+
+export interface SwitchProps {
+  /** Controlled checked state. Omit to let the switch manage itself. */
   checked?: boolean
-  /** Callback when switch state changes */
-  onChange?: React.ChangeEventHandler<HTMLInputElement>
-  /** Default checked state */
+  /** Initial checked state for an uncontrolled switch. Falls back to the
+   *  current html[data-theme] value, so theme toggles start in sync. */
   defaultChecked?: boolean
+  /** Called with the new checked value whenever the user toggles. */
+  onChange?: (checked: boolean) => void
+  /** Alias of onChange. */
+  onCheckedChange?: (checked: boolean) => void
+  /** Label rendered on the left (off side). */
+  offLabel?: React.ReactNode
+  /** Label rendered on the right (on side). */
+  onLabel?: React.ReactNode
+  /** Extra classes for the wrapping row. */
+  className?: string
+  disabled?: boolean
+  id?: string
+  "aria-label"?: string
 }
 
 /**
- * A beautifully crafted toggle switch with colors that adapt to light/dark theme.
- * Uses Tailwind's `dark:` prefix based on `html[data-theme]` for automatic theme switching,
- * matching the MagicDoct clinical blue aesthetic without custom JavaScript theme detection.
+ * Gradient toggle switch.
+ *
+ * The track carries a gradient that changes with the active theme
+ * (clinical sky-blue in light mode, medical teal in dark mode) via the
+ * `dark:` variant, which this project maps to html[data-theme="dark"].
+ *
+ * When used as a theme toggle, omit `checked`: the switch reads
+ * html[data-theme] on mount and stays in sync if the attribute changes.
  */
-const Switch = React.forwardRef<
-  HTMLInputElement,
-  SwitchProps
->(({ offLabel = <span className="text-sm">Off</span>, onLabel = <span className="text-sm">On</span>, checked: isChecked = false, onChange, defaultChecked, ...props }, ref) => {
-  const [localChecked, setLocalChecked] = React.useState<boolean>(() => {
-    if (defaultChecked !== undefined) return defaultChecked
-    return isChecked
-  })
+const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
+  (
+    {
+      checked,
+      defaultChecked,
+      onChange,
+      onCheckedChange,
+      offLabel = "Off",
+      onLabel = "On",
+      className,
+      disabled,
+      id,
+      "aria-label": ariaLabel,
+    },
+    ref,
+  ) => {
+    const isControlled = checked !== undefined
+    const [uncontrolled, setUncontrolled] = React.useState<boolean>(
+      () => defaultChecked ?? readTheme(),
+    )
+    const value = isControlled ? checked : uncontrolled
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setLocalChecked(e.target.checked)
-    onChange?.(e)
-  }
+    // Uncontrolled switches follow the DOM attribute so the thumb never
+    // drifts out of sync when another control flips the theme.
+    React.useEffect(() => {
+      if (isControlled || typeof MutationObserver === "undefined") return
+      const html = document.documentElement
+      const sync = () => setUncontrolled(readTheme())
+      sync()
+      const observer = new MutationObserver(sync)
+      observer.observe(html, { attributes: true, attributeFilter: ["data-theme"] })
+      return () => observer.disconnect()
+    }, [isControlled])
 
-  return (
-    <div className="relative inline-flex items-center gap-2 cursor-select-none -select-none overflow-hidden">
-      {/* Background track with theme-aware styling via Tailwind dark: prefix */}
-      <div
-        className={cn(
-          "flex shrink-0 items-center justify-center w-11 h-5 bg-white rounded-full border border-slate-300 shadow-sm shadow-sm",
-          "dark:bg-slate-800 dark:border-slate-700",
-        )}
-      >
-        {/* Thumb with theme-adaptive background via Tailwind dark: prefix */}
-        <div
+    const toggle = () => {
+      if (disabled) return
+      const next = !value
+      if (!isControlled) setUncontrolled(next)
+      onChange?.(next)
+      onCheckedChange?.(next)
+    }
+
+    return (
+      <div className={cn("inline-flex select-none items-center gap-2", className)}>
+        <span className="cursor-pointer text-sm text-muted-foreground" onClick={toggle}>
+          {offLabel}
+        </span>
+
+        <button
+          ref={ref}
+          id={id}
+          type="button"
+          role="switch"
+          aria-checked={value}
+          aria-label={ariaLabel}
+          disabled={disabled}
+          onClick={toggle}
           className={cn(
-            "absolute top-0 left-0 w-5 h-5 bg-white rounded-full border border-slate-300 shadow-sm transition-transform duration-300 ease-out",
-            "bg-white dark:bg-slate-900 dark:border-slate-800",
-            "shadow-[0_2px_4px_rgba(0,0,0,0.1)]",
-            `translate-x-${localChecked ? "6" : "0"}`,
-            "transition-colors duration-300 ease-out",
+            "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-300 ease-out",
+            value
+              ? "border-transparent bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 dark:from-teal-400 dark:via-cyan-500 dark:to-blue-500"
+              : "border-slate-300 bg-slate-200 dark:border-slate-600 dark:bg-slate-700",
+            "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+            disabled && "cursor-not-allowed opacity-50",
           )}
-        />
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "absolute left-0.5 top-0.5 size-5 rounded-full bg-white shadow-sm transition-transform duration-300 ease-out",
+              value ? "translate-x-5" : "translate-x-0",
+            )}
+          />
+        </button>
+
+        <span className="cursor-pointer text-sm text-muted-foreground" onClick={toggle}>
+          {onLabel}
+        </span>
       </div>
-
-      {/* Input hidden under the track */}
-      <input
-        type="checkbox"
-        className="peer w-0 h-0"
-        checked={localChecked}
-        onChange={handleChange}
-        ref={ref}
-        {...props}
-      />
-
-      {/* Labels */}
-      <span className="text-sm text-slate-600 select-none">{offLabel}</span>
-      <span className="text-sm text-slate-600 select-none ml-2">{onLabel}</span>
-    </div>
-  )
-})
+    )
+  },
+)
 
 Switch.displayName = "Switch"
 

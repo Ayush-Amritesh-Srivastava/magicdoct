@@ -1,6 +1,10 @@
 @import "@fontsource-variable/inter";
 @import "tailwindcss";
 
+/* Tailwind's dark: variant follows the app's html[data-theme="dark"]
+   mechanism instead of the OS colour scheme. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 /*
  * MagicDoct design tokens — "clinical blue" theme.
  *
@@ -130,7 +134,7 @@ html[data-theme="dark"] {
   --color-card: oklch(0.2 0.02 254);
   --color-card-foreground: oklch(0.9 0.02 254);
   --color-muted: oklch(0.5 0.02 255);
-  --color-muted-foreground: oklh(0.8 0.03 255);
+  --color-muted-foreground: oklch(0.8 0.03 255);
   --color-border: oklch(0.5 0.02 255);
 }
 

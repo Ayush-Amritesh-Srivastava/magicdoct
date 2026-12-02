@@ -180,16 +180,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             </p>
             {user && <p>Signed in as {user.email}</p>}
             <Switch
-              checked={document.documentElement.dataset.theme === "dark"}
-              onChange={(checked) => {
-                if (checked) {
-                  document.documentElement.dataset.theme = "dark"
-                } else {
-                  document.documentElement.dataset.theme = "light"
-                }
-              }}
               offLabel="Light"
               onLabel="Dark"
+              aria-label="Toggle dark mode"
+              onChange={(dark) => {
+                document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
+              }}
             />
           </div>
         </footer>
